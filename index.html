@@ -220,8 +220,9 @@ watchKeys.forEach(fsKey => {
         else if (localKey === "pv_data_edit_logs") st.dataEditLogs = Array.isArray(val)?val:[];
         else if (localKey === "pv_dismissed_invoice_gaps") st.dismissedInvoiceGaps = Array.isArray(val)?val:[];
       }
-      if (st && !st.showPrint && !st.editingHistory && !st.customerDetail && typeof render === "function") {
-        render();
+      if (st && typeof render === "function") {
+        if (typeof shouldDeferSyncRender === "function" && shouldDeferSyncRender()) window._pendingSyncRender = true;
+        else { window._pendingSyncRender = false; render(); }
       }
     } catch(e) { console.warn("Firestore sync error", e); }
   });
@@ -451,6 +452,7 @@ const TABS=["伝票発行","発行履歴","📊 売上統計","📂 データ","
 const DAY_NAMES=["日","月","火","水","木","金","土"];
 /** 更新情報: 機能更新と機能的なバグ修正のみ（文言調整・Tipsは載せない）。新しいものを先頭へ。 */
 const APP_UPDATES=[
+  {date:"2026-12-07",kind:"修正",title:"データタブの品目登録・文字入力",items:["客先詳細で単価方法を選んでも、選んだ品目が消えないようにした","検索や日本語入力中に画面が描き直されて入力できない不具合を修正","クラウド同期中も、入力中の内容を壊さないようにした"]},
   {date:"2026-10-28",kind:"機能",title:"備考の印刷文字サイズ",items:["伝票発行の備考で「小／標準／大／特大」を選べる","選んだサイズが納品書の備考に反映される（枠の高さは変えない）","未設定の古い伝票はこれまでどおり標準サイズ"]},
   {date:"2026-10-18",kind:"改善",title:"品目の読みは入力どおり（自動推定なし）",items:["新規・編集とも、品名に入れた文字が読み欄にそのまま入る（カタカナはひらがなに）","あかさたな分けは登録した読みだけを使う（辞書の自動推定はやめた）","漢字の品目は読みをひらがなで入れてください"]},
   {date:"2026-10-18",kind:"機能",title:"客先の品目マスタの並び替え",items:["客先詳細の品目・単価で▲▼を押して登録順を変えられる","保存すると伝票発行画面の品目の並びにも反映される"]},
@@ -1183,9 +1185,62 @@ function productInitialChipsHtml(sortMode,initialKey){
     :CODE_LETTER_KEYS.map(L=>chip(L,L)).join("")+chip("0-9","0-9")+chip("他","他");
   return`<div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center">${allChip}${chips}</div>`;
 }
+function escAttr(v){
+  return String(v??"").replace(/&/g,"&amp;").replace(/"/g,"&quot;").replace(/</g,"&lt;");
+}
+/** 入力中・登録フォーム表示中は同期の再描画を遅らせ、IMEや入力内容を壊さない */
+function shouldDeferSyncRender(){
+  const st=window._state;
+  if(!st)return true;
+  if(st.showPrint||st.editingHistory||st.customerDetail)return true;
+  if(st.showAddProduct||st.editingProduct||st.showAddCustomer||st.showAddPrice||st.editingPrice||st.editingCustomer)return true;
+  const ae=document.activeElement;
+  if(ae){
+    const tag=ae.tagName;
+    if(tag==="INPUT"||tag==="TEXTAREA"||tag==="SELECT")return true;
+    if(ae.isContentEditable)return true;
+  }
+  return false;
+}
+function flushPendingSyncRender(){
+  if(!window._pendingSyncRender)return;
+  if(shouldDeferSyncRender())return;
+  window._pendingSyncRender=false;
+  if(typeof render==="function")render();
+}
+function onLiveSearchInput(el,searchKey,ev){
+  state[searchKey]=el.value;
+  window._searchKey=searchKey;
+  window._searchCaret=typeof el.selectionStart==="number"?el.selectionStart:el.value.length;
+  if(ev&&(ev.isComposing||ev.keyCode===229))return;
+  render();
+}
+function onLiveSearchCompositionEnd(el,searchKey){
+  state[searchKey]=el.value;
+  window._searchKey=searchKey;
+  window._searchCaret=typeof el.selectionStart==="number"?el.selectionStart:el.value.length;
+  render();
+}
 function productSearchInputHtml(searchKey,placeholder){
-  const v=String(state[searchKey]||"").replace(/&/g,"&amp;").replace(/"/g,"&quot;").replace(/</g,"&lt;");
-  return`<input type="search" data-search-key="${searchKey}" value="${v}" placeholder="${placeholder||"品番・品名で検索"}" oninput="state['${searchKey}']=this.value;window._searchKey='${searchKey}';window._searchCaret=this.selectionStart;render()" style="width:100%;max-width:280px;padding:7px 12px;border:1px solid #ddd;border-radius:8px;font-size:13px">`;
+  const v=escAttr(state[searchKey]||"");
+  return`<input type="search" data-search-key="${searchKey}" value="${v}" placeholder="${placeholder||"品番・品名で検索"}" oninput="onLiveSearchInput(this,'${searchKey}',event)" oncompositionend="onLiveSearchCompositionEnd(this,'${searchKey}')" style="width:100%;max-width:280px;padding:7px 12px;border:1px solid #ddd;border-radius:8px;font-size:13px">`;
+}
+function syncNewProductName(el){
+  if(!state.newProduct)return;
+  state.newProduct.name=el.value;
+  if(!state.newProduct.yomiManual){
+    state.newProduct.yomi=toHiraganaStr(el.value).replace(/[\s　]+/g,"");
+    const y=document.getElementById("new-product-yomi");
+    if(y)y.value=state.newProduct.yomi;
+  }
+  updateNewProductDupHint();
+}
+function syncEditingProductName(el){
+  if(!state.editingProduct)return;
+  state.editingProduct.name=el.value;
+  if(!state.editingProduct.yomiManual){
+    state.editingProduct.yomi=toHiraganaStr(el.value).replace(/[\s　]+/g,"");
+  }
 }
 function customerNameByPrefix(prefix){
   if(prefix==="999")return"リスト外客先";
@@ -1652,6 +1707,7 @@ function showToast(msg,type="success"){const t=document.getElementById("toast");
 
 // --- Render ---
 function render(){
+  window._pendingSyncRender=false;
   renderNav();
   const main=document.getElementById("main");
   if(state.tab===0)main.innerHTML=renderIssueTab();
@@ -2426,7 +2482,7 @@ function renderHistoryTab(){
         <button onclick="state.historyGroupMode='customer';state.openFolders={};render()" style="padding:7px 16px;border:1px solid ${state.historyGroupMode!=='date'?'#1a1a2e':'#ddd'};background:${state.historyGroupMode!=='date'?'#1a1a2e':'#fff'};color:${state.historyGroupMode!=='date'?'#e8d5b7':'#333'};border-radius:6px;cursor:pointer;font-size:12px;font-weight:600">👤 客先別</button>
         <button onclick="state.historyGroupMode='date';state.openFolders={};render()" style="padding:7px 16px;border:1px solid ${state.historyGroupMode==='date'?'#1a1a2e':'#ddd'};background:${state.historyGroupMode==='date'?'#1a1a2e':'#fff'};color:${state.historyGroupMode==='date'?'#e8d5b7':'#333'};border-radius:6px;cursor:pointer;font-size:12px;font-weight:600">📅 日付別</button>
       </div>
-      <input type="text" placeholder="客先名・伝票番号で検索" value="${state.histSearch}" oninput="state.histSearch=this.value;render()" style="flex:1;min-width:160px">
+      <input type="text" data-search-key="histSearch" placeholder="客先名・伝票番号で検索" value="${escAttr(state.histSearch)}" oninput="onLiveSearchInput(this,'histSearch',event)" oncompositionend="onLiveSearchCompositionEnd(this,'histSearch')" style="flex:1;min-width:160px">
       <button onclick="Object.keys(state.openFolders).forEach(k=>state.openFolders[k]=true);render()" style="padding:8px 12px;border:1px solid #ddd;border-radius:8px;background:#fff;cursor:pointer;font-size:12px">全て開く</button>
       <button onclick="Object.keys(state.openFolders).forEach(k=>state.openFolders[k]=false);render()" style="padding:8px 12px;border:1px solid #ddd;border-radius:8px;background:#fff;cursor:pointer;font-size:12px">全て閉じる</button>
     </div>
@@ -2657,7 +2713,7 @@ function renderCustomerTab(){
     <button class="btn-primary" onclick="addCustomer()">追加</button></div>`:"";
   return`<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:20px"><h2 style="font-size:20px;font-weight:600;color:#1a1a2e;margin:0">客先管理</h2><button class="btn-primary" onclick="state.showAddCustomer=!state.showAddCustomer;state.newCustomer={id:'',name:'',cycle:'',mg:''};render()">＋ 客先追加</button></div>
   ${addForm}<div class="card">
-  <input type="text" placeholder="客先名・No.で検索" value="${search}" oninput="state.custSearch=this.value;render()" style="margin-bottom:12px">
+  <input type="text" data-search-key="custSearch" placeholder="客先名・No.で検索" value="${escAttr(search)}" oninput="onLiveSearchInput(this,'custSearch',event)" oncompositionend="onLiveSearchCompositionEnd(this,'custSearch')" style="margin-bottom:12px">
   <div style="font-size:12px;color:#888;margin-bottom:8px">${filtered.length} 件</div>
   <table><thead><tr><th style="width:70px">No.</th><th>客先名</th><th style="width:120px">最低保証金額</th><th style="width:100px">納品サイクル</th><th style="width:90px">締め日</th><th style="width:160px">操作</th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
@@ -2673,6 +2729,10 @@ function openCustomerDetail(id){
     skipHoliday:skipsHolidays(c.name),
     prices:custPrices.map(p=>({...p,qtyTiers:p.qtyTiers?p.qtyTiers.map(t=>({...t})):undefined})),
     newPriceMode:"",
+    newPriceCode:"",
+    newPriceName:"",
+    newPriceValue:"",
+    newMeterRate:"",
     newPriceTiers:DEFAULT_QTY_TIERS(),
     priceTypeEditing:null,
   };
@@ -2766,8 +2826,11 @@ function renderCustomerDetail(){
   </tr>${tierRows}`;
   }).join("");
 
-  const detailProdList=filterProductsList(state.products,{sort:state.detailProdSort||"name",initial:state.detailProdInitial,search:state.detailProdSearch});
-  const prodOpts=detailProdList.map(p=>`<option value="${p.code}">${state.detailProdSort==="code"?`${p.code} ${p.name}`:`${p.name}（${p.code}）`}</option>`).join("");
+  let detailProdList=filterProductsList(state.products,{sort:state.detailProdSort||"name",initial:state.detailProdInitial,search:state.detailProdSearch});
+  if(d.newPriceCode&&!detailProdList.some(p=>p.code===d.newPriceCode)){
+    const selected=state.products.find(p=>p.code===d.newPriceCode);
+    if(selected)detailProdList=[selected,...detailProdList];
+  }
   const addPriceMode=d.newPriceMode||"";
   const addTierRows=(d.newPriceTiers||DEFAULT_QTY_TIERS()).map((t,ti)=>`<div style="display:grid;grid-template-columns:80px 80px 90px auto;gap:8px;align-items:center;margin-bottom:6px">
     <div><label class="lbl">下限</label><input type="number" value="${t.min}" oninput="state.customerDetail.newPriceTiers[${ti}].min=parseInt(this.value)||0"></div>
@@ -2777,15 +2840,15 @@ function renderCustomerDetail(){
   </div>`).join("");
 
   const addFields=addPriceMode==="fixed"?`<div style="display:grid;grid-template-columns:120px auto;gap:8px;align-items:end">
-        <div><label class="lbl">単価</label><input id="dp-price" type="number" placeholder="0"></div>
+        <div><label class="lbl">単価</label><input id="dp-price" type="number" placeholder="0" value="${escAttr(d.newPriceValue||"")}" oninput="state.customerDetail.newPriceValue=this.value"></div>
         <button class="btn-primary" onclick="addDetailPrice()" style="margin-top:20px">＋ 追加</button>
       </div>`:addPriceMode==="variable"?`<div style="display:grid;grid-template-columns:120px auto;gap:8px;align-items:end">
-        <div><label class="lbl">参考単価（任意）</label><input id="dp-price" type="number" placeholder="0"></div>
+        <div><label class="lbl">参考単価（任意）</label><input id="dp-price" type="number" placeholder="0" value="${escAttr(d.newPriceValue||"")}" oninput="state.customerDetail.newPriceValue=this.value"></div>
         <button class="btn-primary" onclick="addDetailPrice()" style="margin-top:20px">＋ 追加</button>
       </div>`:addPriceMode==="dimension"?`<div style="background:#faf5ff;border:1px solid #ce93d8;border-radius:8px;padding:12px">
         <div style="font-size:12px;color:#6a1b9a;margin-bottom:8px;line-height:1.5">発行時に縦×横（cm）を入力し、<strong>長い辺のm × 円/m</strong>で単価を自動計算します（例: 500×300 → 5m × ¥400 = ¥2,000）。</div>
         <div style="display:grid;grid-template-columns:140px auto;gap:8px;align-items:end">
-          <div><label class="lbl">1mあたり（円）</label><input id="dp-meter-rate" type="number" placeholder="400"></div>
+          <div><label class="lbl">1mあたり（円）</label><input id="dp-meter-rate" type="number" placeholder="400" value="${escAttr(d.newMeterRate||"")}" oninput="state.customerDetail.newMeterRate=this.value"></div>
           <button class="btn-primary" onclick="addDetailPrice()" style="margin-top:20px">＋ 追加</button>
         </div>
       </div>`:addPriceMode==="tiered"?`<div style="background:#fff8f8;border:1px solid #fecaca;border-radius:8px;padding:12px">
@@ -2853,8 +2916,8 @@ function renderCustomerDetail(){
       </div>
       <div style="margin-bottom:10px">${productInitialChipsHtml(state.detailProdSort||"name","detailProdInitial")}</div>
       <div style="display:grid;grid-template-columns:1fr 2fr;gap:8px;align-items:end;margin-bottom:10px">
-        <div><label class="lbl">商品コード</label><select id="dp-code" onchange="setDetailNewCode(this.value)"><option value="">-- 選択 --</option>${prodOpts}</select></div>
-        <div><label class="lbl">品名</label><input id="dp-name" placeholder="自動入力"></div>
+        <div><label class="lbl">商品コード</label><select id="dp-code" onchange="setDetailNewCode(this.value)"><option value="">-- 選択 --</option>${detailProdList.map(p=>`<option value="${escAttr(p.code)}"${d.newPriceCode===p.code?" selected":""}>${state.detailProdSort==="code"?`${escAttr(p.code)} ${escAttr(p.name)}`:`${escAttr(p.name)}（${escAttr(p.code)}）`}</option>`).join("")}</select></div>
+        <div><label class="lbl">品名</label><input id="dp-name" placeholder="自動入力" value="${escAttr(d.newPriceName||"")}" oninput="state.customerDetail.newPriceName=this.value"></div>
       </div>
       <div style="margin-bottom:10px;max-width:280px">
         <label class="lbl">単価設定方法（必須）</label>
@@ -2887,16 +2950,18 @@ function clearDeliveryCycle(){
 }
 
 function setDetailNewCode(v){
+  if(!state.customerDetail)return;
   const p=state.products.find(x=>x.code===v);
+  state.customerDetail.newPriceCode=v||"";
+  state.customerDetail.newPriceName=p?.name||"";
   const nameEl=document.getElementById("dp-name");
-  if(nameEl)nameEl.value=p?.name||"";
+  if(nameEl)nameEl.value=state.customerDetail.newPriceName;
 }
 function setDetailNewPriceMode(mode){
   if(!state.customerDetail)return;
   state.customerDetail.newPriceMode=mode||"";
   if(mode==="tiered"){
-    const priceEl=document.getElementById("dp-price");
-    const base=priceEl?parseInt(priceEl.value)||0:0;
+    const base=parseInt(state.customerDetail.newPriceValue)||0;
     if(!state.customerDetail.newPriceTiers||!state.customerDetail.newPriceTiers.length){
       state.customerDetail.newPriceTiers=[{min:1,max:null,price:base}];
     }
@@ -2969,35 +3034,41 @@ function removeDetailPriceTier(i,ti){
 }
 
 function addDetailPrice(){
-  const code=document.getElementById("dp-code").value;
-  const name=document.getElementById("dp-name").value;
+  const d=state.customerDetail;
+  if(!d)return;
+  const code=(d.newPriceCode||document.getElementById("dp-code")?.value||"").trim();
+  const name=(d.newPriceName||document.getElementById("dp-name")?.value||"").trim();
   if(!code||!name){showToast("コードと品名を入力してください","error");return;}
-  const mode=state.customerDetail.newPriceMode||"";
+  const mode=d.newPriceMode||"";
   if(!mode){showToast("単価設定方法を選んでください","error");return;}
-  const row={customer:state.customerDetail.name,code,name,price:0};
+  const row={customer:d.name,code,name,price:0};
   if(mode==="tiered"){
-    const tiers=(state.customerDetail.newPriceTiers||[]).map(t=>({min:t.min??1,max:t.max==null?null:t.max,price:parseInt(t.price)||0}));
+    const tiers=(d.newPriceTiers||[]).map(t=>({min:t.min??1,max:t.max==null?null:t.max,price:parseInt(t.price)||0}));
     if(!tiers.length){showToast("数量別単価を入力してください","error");return;}
     if(tiers.some(t=>!t.price&&t.price!==0)){showToast("各段階の単価を入力してください","error");return;}
     row.qtyTiers=tiers;
     row.price=tiers[0].price;
   }else if(mode==="variable"){
-    const price=parseInt(document.getElementById("dp-price")?.value)||0;
+    const price=parseInt(d.newPriceValue||document.getElementById("dp-price")?.value)||0;
     row.variablePrice=true;
     row.price=price;
   }else if(mode==="dimension"){
-    const rate=parseInt(document.getElementById("dp-meter-rate")?.value)||0;
+    const rate=parseInt(d.newMeterRate||document.getElementById("dp-meter-rate")?.value)||0;
     if(!rate){showToast("1mあたりの単価を入力してください","error");return;}
     row.dimensionPrice=true;
     row.meterRate=rate;
     row.price=rate;
   }else{
-    const price=parseInt(document.getElementById("dp-price")?.value)||0;
+    const price=parseInt(d.newPriceValue||document.getElementById("dp-price")?.value)||0;
     row.price=price;
   }
-  state.customerDetail.prices.push(row);
-  state.customerDetail.newPriceMode="";
-  state.customerDetail.newPriceTiers=DEFAULT_QTY_TIERS();
+  d.prices.push(row);
+  d.newPriceMode="";
+  d.newPriceCode="";
+  d.newPriceName="";
+  d.newPriceValue="";
+  d.newMeterRate="";
+  d.newPriceTiers=DEFAULT_QTY_TIERS();
   render();
 }
 
@@ -3146,22 +3217,22 @@ function renderProductTab(){
     const yomiEsc=String(p.yomi||yomiDisp||"").replace(/\\/g,"\\\\").replace(/'/g,"\\'");
     if(state.editingProduct?.code===p.code)return`<div style="display:flex;flex-direction:column;gap:6px;padding:8px 10px;border:1.5px solid #1a73e8;border-radius:8px;background:#f0f7ff">
       <div style="display:flex;align-items:center;gap:6px">
-        <input value="${state.editingProduct.code}" onchange="state.editingProduct.code=this.value" style="width:62px;padding:4px 6px;border:1px solid #ddd;border-radius:6px;font-size:12px;text-align:center">
-        <input value="${state.editingProduct.name}" onchange="state.editingProduct.name=this.value;if(!state.editingProduct.yomiManual){state.editingProduct.yomi=toHiraganaStr(this.value).replace(/[\\s　]+/g,'');render();}" style="flex:1;padding:4px 8px;border:1px solid #ddd;border-radius:6px;font-size:13px">
+        <input value="${escAttr(state.editingProduct.code)}" oninput="state.editingProduct.code=this.value" style="width:62px;padding:4px 6px;border:1px solid #ddd;border-radius:6px;font-size:12px;text-align:center">
+        <input value="${escAttr(state.editingProduct.name)}" oninput="syncEditingProductName(this)" style="flex:1;padding:4px 8px;border:1px solid #ddd;border-radius:6px;font-size:13px">
         <button class="btn-save" onclick="saveProduct('${p.code}')">✓ 保存</button><button class="btn-cancel" onclick="state.editingProduct=null;render()">✕</button>
       </div>
       <div style="display:flex;align-items:center;gap:6px">
         <label class="lbl" style="margin:0;min-width:36px">読み</label>
-        <input value="${state.editingProduct.yomi||""}" placeholder="ひらがな（頭文字分け用）" oninput="state.editingProduct.yomi=this.value;state.editingProduct.yomiManual=true" style="flex:1;padding:4px 8px;border:1px solid #ddd;border-radius:6px;font-size:12px">
+        <input value="${escAttr(state.editingProduct.yomi||"")}" placeholder="ひらがな（頭文字分け用）" oninput="state.editingProduct.yomi=this.value;state.editingProduct.yomiManual=true" style="flex:1;padding:4px 8px;border:1px solid #ddd;border-radius:6px;font-size:12px">
       </div>
     </div>`;
     return`<div style="display:flex;align-items:center;gap:8px;padding:8px 10px;border:.5px solid #e8e5df;border-radius:8px"><span class="code-badge" style="min-width:48px;text-align:center">${p.code}</span><span style="flex:1;font-size:13px">${p.name}${yomiHint}</span><button class="btn-edit" onclick="state.editingProduct={code:'${p.code}',name:'${nameEsc}',yomi:'${yomiEsc}',yomiManual:${p.yomi?"true":"false"}};render()">編集</button><button class="btn-danger" onclick="deleteProduct('${p.code}')">削除</button></div>`;
   }).join("");
   if(state.showAddProduct&&!state.newProduct.code){state.newProduct.code=nextProductCode();}
   const addForm=state.showAddProduct?`<div class="card" style="background:#fffef7;margin-bottom:16px"><div style="display:grid;grid-template-columns:120px 1fr 1fr auto;gap:10px;align-items:end">
-    <div><label class="lbl">商品コード（自動）</label><input value="${state.newProduct.code}" oninput="state.newProduct.code=this.value;updateNewProductDupHint()"></div>
-    <div><label class="lbl">品名</label><input placeholder="品名" value="${state.newProduct.name}" oninput="state.newProduct.name=this.value;if(!state.newProduct.yomiManual){state.newProduct.yomi=toHiraganaStr(this.value).replace(/[\\s　]+/g,'');const y=document.getElementById('new-product-yomi');if(y)y.value=state.newProduct.yomi;}updateNewProductDupHint()"></div>
-    <div><label class="lbl">読み（ひらがな）</label><input id="new-product-yomi" placeholder="例: ゆかた" value="${state.newProduct.yomi||""}" oninput="state.newProduct.yomi=this.value;state.newProduct.yomiManual=true"></div>
+    <div><label class="lbl">商品コード（自動）</label><input value="${escAttr(state.newProduct.code)}" oninput="state.newProduct.code=this.value;updateNewProductDupHint()"></div>
+    <div><label class="lbl">品名</label><input placeholder="品名" value="${escAttr(state.newProduct.name)}" oninput="syncNewProductName(this)"></div>
+    <div><label class="lbl">読み（ひらがな）</label><input id="new-product-yomi" placeholder="例: ゆかた" value="${escAttr(state.newProduct.yomi||"")}" oninput="state.newProduct.yomi=this.value;state.newProduct.yomiManual=true"></div>
     <button class="btn-primary" onclick="addProduct()">追加</button></div>
     <div style="margin-top:6px;font-size:12px;color:#888">新規登録では、品名に入れた文字が読み欄にもそのまま入ります（カタカナはひらがなに）。漢字のときは読みをひらがなに直してください。</div>
     <div id="new-product-dup-hint" style="display:none;margin-top:10px;padding:8px 12px;background:#fff5f5;border:1px solid #ef9a9a;border-radius:6px;font-size:13px;color:#b71c1c;line-height:1.5"></div>
@@ -4800,6 +4871,12 @@ function bindEvents(){
       return "";
     }
   };
+  if(!window._syncFocusOutBound){
+    window._syncFocusOutBound=true;
+    document.addEventListener("focusout",()=>{
+      setTimeout(()=>flushPendingSyncRender(),0);
+    });
+  }
 }
 
 
@@ -5129,7 +5206,7 @@ function renderDataTab(){
     return;
   }
   // サブタブ表示
-  const subNav = DATA_SUB_TABS.map((t,i)=>`<button onclick="_dataSubTab=${i};renderDataTab()" style="background:${_dataSubTab===i?"#1a1a2e":"transparent"};color:${_dataSubTab===i?"#e8d5b7":"#666"};border:1px solid ${_dataSubTab===i?"#1a1a2e":"#ddd"};padding:6px 14px;border-radius:6px;cursor:pointer;font-size:13px;margin-right:4px">${t}</button>`).join("");
+  const subNav = DATA_SUB_TABS.map((t,i)=>`<button onclick="_dataSubTab=${i};render()" style="background:${_dataSubTab===i?"#1a1a2e":"transparent"};color:${_dataSubTab===i?"#e8d5b7":"#666"};border:1px solid ${_dataSubTab===i?"#1a1a2e":"#ddd"};padding:6px 14px;border-radius:6px;cursor:pointer;font-size:13px;margin-right:4px">${t}</button>`).join("");
   let subContent = "";
   if(_dataSubTab===0) subContent = renderCustomerTab();
   else if(_dataSubTab===1) subContent = renderProductTab();
