@@ -452,6 +452,7 @@ const TABS=["伝票発行","発行履歴","📊 売上統計","📂 データ","
 const DAY_NAMES=["日","月","火","水","木","金","土"];
 /** 更新情報: 機能更新と機能的なバグ修正のみ（文言調整・Tipsは載せない）。新しいものを先頭へ。 */
 const APP_UPDATES=[
+  {date:"2026-12-10",kind:"機能",title:"納品先リスト付き客先（請求は納品先別）",items:["客先詳細で納品先を登録できる（単価・サイクル・締めは親で共通）","伝票発行で納品先を選ぶと、納品書の品目1行目に表示される","請求明細書は納品先ごとに分かれ、宛名は「親会社名（納品先）」","神奈川労働局の請求は従来どおり1枚のまま"]},
   {date:"2026-12-07",kind:"修正",title:"データタブの品目登録・文字入力",items:["客先詳細で単価方法を選んでも、選んだ品目が消えないようにした","検索や日本語入力中に画面が描き直されて入力できない不具合を修正","クラウド同期中も、入力中の内容を壊さないようにした"]},
   {date:"2026-10-28",kind:"機能",title:"備考の印刷文字サイズ",items:["伝票発行の備考で「小／標準／大／特大」を選べる","選んだサイズが納品書の備考に反映される（枠の高さは変えない）","未設定の古い伝票はこれまでどおり標準サイズ"]},
   {date:"2026-10-18",kind:"改善",title:"品目の読みは入力どおり（自動推定なし）",items:["新規・編集とも、品名に入れた文字が読み欄にそのまま入る（カタカナはひらがなに）","あかさたな分けは登録した読みだけを使う（辞書の自動推定はやめた）","漢字の品目は読みをひらがなで入れてください"]},
@@ -523,7 +524,43 @@ const INIT_MIN={"新記総業㈱　甲子園２":2000,"鹿島建設㈱　海老�
 const KANAGAWA_RODO_CUSTOMER="神奈川労働局";
 const KANAGAWA_RODO_SITES=["平塚労働基準監督署","相模原労働基準監督署","藤沢労働基準監督署","厚木労働基準監督署"];
 function isKanagawaRodoCustomer(name){return name===KANAGAWA_RODO_CUSTOMER;}
-function makeRodoSiteItem(site){return{code:"",name:site,qty:"",price:0,isDeliverySite:true};}
+function normalizeDeliverySites(list){
+  if(!Array.isArray(list))return[];
+  const out=[];
+  list.forEach(s=>{
+    const t=String(s||"").trim();
+    if(t&&!out.includes(t))out.push(t);
+  });
+  return out;
+}
+/** 客先に登録した納品先（神奈川労働局は空＝請求分割対象外） */
+function getConfiguredDeliverySites(name){
+  if(!name||isKanagawaRodoCustomer(name))return[];
+  const c=(state.customers||[]).find(x=>x.name===name);
+  return normalizeDeliverySites(c&&c.deliverySites);
+}
+/** 発行画面の納品先候補（労働局は固定リスト） */
+function getIssueDeliverySites(name){
+  if(isKanagawaRodoCustomer(name))return KANAGAWA_RODO_SITES.slice();
+  return getConfiguredDeliverySites(name);
+}
+function customerRequiresDeliverySite(name){return getIssueDeliverySites(name).length>0;}
+/** 請求明細書を納品先ごとに分けるか（労働局は false） */
+function shouldSplitMeisaiBySite(name){return getConfiguredDeliverySites(name).length>0;}
+function meisaiDisplayName(customer,site){
+  const c=customer||"（客先不明）";
+  const s=String(site||"").trim();
+  if(!s)return c+"（納品先なし）";
+  return c+"（"+s+"）";
+}
+function defaultIssueDeliverySite(name,current){
+  const sites=getIssueDeliverySites(name);
+  if(!sites.length)return"";
+  if(current&&sites.includes(current))return current;
+  return sites[0];
+}
+function makeDeliverySiteItem(site){return{code:"",name:site,qty:"",price:0,isDeliverySite:true};}
+function makeRodoSiteItem(site){return makeDeliverySiteItem(site);}
 
 // --- State ---
 let state={
@@ -990,7 +1027,7 @@ function startHistCorrect(id){
   state.issue.memo=h.memo||"";
   state.issue.memoFontSize=resolveMemoFontSize(h.memoFontSize);
   state.issue.deliveryDate=toInput(h.deliveryDate instanceof Date?h.deliveryDate:new Date(h.deliveryDate));
-  state.issue.deliverySite=h.deliverySite||(isKanagawaRodoCustomer(h.customer)?KANAGAWA_RODO_SITES[0]:"");
+  state.issue.deliverySite=h.deliverySite||defaultIssueDeliverySite(h.customer,"");
   const inMaster=(state.customers||[]).some(c=>c.name===h.customer);
   const histItems=(h.items||[]).filter(it=>!it.isDeliverySite);
   if(!inMaster){
@@ -1560,8 +1597,8 @@ function buildInvoiceItems(){
     delete row.refPrice;
     return row;
   });
-  if(isKanagawaRodoCustomer(state.issue.customer)&&state.issue.deliverySite){
-    return[makeRodoSiteItem(state.issue.deliverySite),...items];
+  if(customerRequiresDeliverySite(state.issue.customer)&&state.issue.deliverySite){
+    return[makeDeliverySiteItem(state.issue.deliverySite),...items];
   }
   return items;
 }
@@ -1621,7 +1658,7 @@ async function saveIssueForLater(){
   if(window._savingPending){showToast("保存中です","error");return;}
   if(!state.issue.customer&&!state.issue.freeCustomer){showToast("客先を選択してください","error");return;}
   if(state.issue.freeCustomer&&!state.issue.customer.trim()){showToast("客先名を入力してください","error");return;}
-  if(isKanagawaRodoCustomer(state.issue.customer)&&!state.issue.deliverySite){showToast("納品先を選択してください","error");return;}
+  if(customerRequiresDeliverySite(state.issue.customer)&&!state.issue.deliverySite){showToast("納品先を選択してください","error");return;}
   if(!issueHasQty()){showToast("数量を入力してください","error");return;}
   const snap=snapshotPendingFromIssue();
   const nowIso=new Date().toISOString();
@@ -1676,7 +1713,7 @@ function openPendingIssue(id){
     customer:p.customer||"",
     freeCustomer:!!p.freeCustomer,
     deliveryDate:p.deliveryDate||"",
-    deliverySite:p.deliverySite||"",
+    deliverySite:p.deliverySite||defaultIssueDeliverySite(p.customer||"",""),
     items:JSON.parse(JSON.stringify(p.items||[])),
     customItems:JSON.parse(JSON.stringify(p.customItems&&p.customItems.length?p.customItems:[{name:"",qty:"",price:""}])),
     useCustom:!!p.useCustom,
@@ -1846,14 +1883,15 @@ function renderIssueTab(){
   const custOpts=state.customers.map(c=>`<option value="${c.name}"${iss.customer===c.name?"selected":""}>${c.name}</option>`).join("");
   const invNo=(iss.customer||iss.freeCustomer)?nextInvoiceNo(iss.freeCustomer?"__FREE__":iss.customer):"—";
   const cycle=iss.customer?getCycleForCustomer(iss.customer):"";
-  const isRodo=isKanagawaRodoCustomer(iss.customer);
-  const rodoSiteOpts=KANAGAWA_RODO_SITES.map(s=>`<option value="${s}"${iss.deliverySite===s?" selected":""}>${s}</option>`).join("");
+  const deliverySites=getIssueDeliverySites(iss.customer);
+  const needsDeliverySite=deliverySites.length>0;
+  const deliverySiteOpts=deliverySites.map(s=>`<option value="${s}"${iss.deliverySite===s?" selected":""}>${s}</option>`).join("");
 
   let itemsHtml="";
   // リスト品目
-  if(iss.items.length>0||isRodo){
+  if(iss.items.length>0||needsDeliverySite){
     itemsHtml=`<table style="margin-bottom:8px"><thead><tr><th>商品コード</th><th>品名</th><th>単価</th><th style="width:100px">数量</th><th style="text-align:right">金額</th><th style="width:40px"></th></tr></thead><tbody>`;
-    if(isRodo){
+    if(needsDeliverySite){
       itemsHtml+=`<tr style="background:#f5f3ff"><td>—</td><td style="font-weight:600">${iss.deliverySite||"（納品先を選択）"}</td><td>—</td><td>—</td><td style="text-align:right">—</td><td></td></tr>`;
     }
     iss.items.forEach((item,i)=>{
@@ -1956,7 +1994,7 @@ function renderIssueTab(){
     </div>
     ${(iss.customer||iss.freeCustomer)?`<div style="margin-top:8px;font-size:13px;color:#666">伝票番号（予定）：<strong>${correctingHist?correctingHist.invoiceNo:invNo}</strong>${mg>0?`<span style="margin-left:16px;color:#c17a00">最低保証：¥${mg.toLocaleString()}</span>`:""}
     </div>`:""}
-    ${isRodo?`<div style="margin-top:12px"><label class="lbl">納品先（品目1行目に表示）</label><select onchange="state.issue.deliverySite=this.value;render()" style="width:100%">${rodoSiteOpts}</select></div>`:""}
+    ${needsDeliverySite?`<div style="margin-top:12px"><label class="lbl">納品先（品目1行目に表示）</label><select onchange="state.issue.deliverySite=this.value;render()" style="width:100%">${deliverySiteOpts}</select></div>`:""}
   </div>
 </div>
   ${(iss.customer||iss.freeCustomer)?`<div class="card">
@@ -2006,6 +2044,7 @@ function selectCustomer(name){
   if(name==="__FREE__"){
     state.issue.freeCustomer=true;
     state.issue.customer="";
+    state.issue.deliverySite="";
     state.issue.items=[];
     resetIssueCustomItems();
     state.issue.useCustom=true;
@@ -2018,7 +2057,7 @@ function selectCustomer(name){
   }
   state.issue.freeCustomer=false;
   state.issue.customer=name;
-  state.issue.deliverySite=isKanagawaRodoCustomer(name)?(state.issue.deliverySite||KANAGAWA_RODO_SITES[0]):"";
+  state.issue.deliverySite=defaultIssueDeliverySite(name,"");
   if(!name){state.issue.items=[];state.issue.deliveryDate="";state.issue.deliverySite="";resetIssueCustomItems();render();return;}
   resetIssueCustomItems();
   state.issue.deliveryDate=toInput(nextDelivery(name));
@@ -2226,7 +2265,7 @@ async function issueInvoice(){
   if(window._issuingBusy){showToast("発行処理中です","error");return;}
   if(!state.issue.customer&&!state.issue.freeCustomer){showToast("客先を選択してください","error");return;}
   if(state.issue.freeCustomer&&!state.issue.customer.trim()){showToast("客先名を入力してください","error");return;}
-  if(isKanagawaRodoCustomer(state.issue.customer)&&!state.issue.deliverySite){showToast("納品先を選択してください","error");return;}
+  if(customerRequiresDeliverySite(state.issue.customer)&&!state.issue.deliverySite){showToast("納品先を選択してください","error");return;}
   if(!state.issue.deliveryDate){showToast("納品日を入力してください","error");return;}
   const items=buildInvoiceItems();
   if(!items.some(i=>!i.isDeliverySite&&hasNonZeroQty(i.qty))){showToast("数量を入力してください（マイナスは△表示）","error");return;}
@@ -2721,12 +2760,15 @@ function renderCustomerTab(){
 function openCustomerDetail(id){
   const c=state.customers.find(x=>x.id===id);
   const custPrices=state.prices.filter(p=>p.customer===c.name);
+  const isRodoFixed=isKanagawaRodoCustomer(c.name);
   state.customerDetail={
     id,name:c.name,originalName:c.name,
     mg:state.minG[c.name]||0,
     cycle:getCycleForCustomer(c.name)||"",
     closingDay:state.closingDays[c.name]!==undefined?state.closingDays[c.name]:"",
     skipHoliday:skipsHolidays(c.name),
+    deliverySites:isRodoFixed?KANAGAWA_RODO_SITES.slice():normalizeDeliverySites(c.deliverySites),
+    deliverySitesFixed:isRodoFixed,
     prices:custPrices.map(p=>({...p,qtyTiers:p.qtyTiers?p.qtyTiers.map(t=>({...t})):undefined})),
     newPriceMode:"",
     newPriceCode:"",
@@ -2884,6 +2926,21 @@ function renderCustomerDetail(){
         <span style="font-size:12px;color:#888">現在：<strong>${(state.customerDetail.closingDay===0?"月末":(state.customerDetail.closingDay||"未設定")+"日")}</strong></span>
       </div>
     </div>
+  </div>
+
+  <div class="card">
+    <h3>納品先リスト</h3>
+    ${d.deliverySitesFixed?`
+      <div style="font-size:12px;color:#888;margin:-4px 0 10px;line-height:1.5">神奈川労働局は固定の納品先です。請求明細書は親会社1枚のままです。</div>
+      <ul style="margin:0;padding-left:18px;font-size:14px;line-height:1.8">${(d.deliverySites||[]).map(s=>`<li>${s}</li>`).join("")}</ul>
+    `:`
+      <div style="font-size:12px;color:#888;margin:-4px 0 10px;line-height:1.5">登録すると発行時に選べます。単価・サイクル・締めは親で共通。請求明細書は納品先ごとに分かれ、宛名は「親会社名（納品先）」になります。</div>
+      ${(d.deliverySites||[]).map((s,i)=>`<div style="display:flex;gap:8px;align-items:center;margin-bottom:8px">
+        <input value="${escAttr(s)}" placeholder="納品先名" oninput="state.customerDetail.deliverySites[${i}]=this.value" style="flex:1;padding:8px 10px;border:1px solid #ddd;border-radius:8px;font-size:14px">
+        <button type="button" class="btn-danger" onclick="removeCustomerDeliverySite(${i})">削除</button>
+      </div>`).join("")||`<div style="font-size:13px;color:#888;margin-bottom:8px">まだ納品先がありません</div>`}
+      <button type="button" onclick="addCustomerDeliverySite()" style="padding:7px 14px;border:1px solid #1a1a2e;background:#fff;color:#1a1a2e;border-radius:6px;cursor:pointer;font-size:13px;font-weight:600">＋ 納品先を追加</button>
+    `}
   </div>
 
   <div class="card">
@@ -3091,11 +3148,31 @@ function moveDetailPrice(i,dir){
   render();
 }
 
+function addCustomerDeliverySite(){
+  if(!state.customerDetail||state.customerDetail.deliverySitesFixed)return;
+  if(!Array.isArray(state.customerDetail.deliverySites))state.customerDetail.deliverySites=[];
+  state.customerDetail.deliverySites.push("");
+  render();
+}
+function removeCustomerDeliverySite(i){
+  if(!state.customerDetail||state.customerDetail.deliverySitesFixed)return;
+  const list=state.customerDetail.deliverySites||[];
+  list.splice(i,1);
+  state.customerDetail.deliverySites=list;
+  render();
+}
 function saveCustomerDetail(){
   const d=state.customerDetail;
   if(!state.skipHolidays)state.skipHolidays={};
   const renamed=d.originalName!==d.name;
-  state.customers=state.customers.map(c=>c.id===d.id?{...c,name:d.name}:c);
+  const sites=d.deliverySitesFixed?undefined:normalizeDeliverySites(d.deliverySites);
+  state.customers=state.customers.map(c=>{
+    if(c.id!==d.id)return c;
+    const next={...c,name:d.name};
+    if(sites&&sites.length)next.deliverySites=sites;
+    else delete next.deliverySites;
+    return next;
+  });
   if(renamed){
     state.minG[d.name]=state.minG[d.originalName]||0;
     delete state.minG[d.originalName];
@@ -3150,7 +3227,8 @@ function saveCustomerDetail(){
       window._fsSave("pv_pending_issues",state.pendingIssues||[]).catch(e=>console.error(e));
     }
   }
-  if(window._saveDataEditLog)window._saveDataEditLog("客先",`${d.name} を保存（サイクル:${d.cycle} 最低保証:${d.mg} 締め日:${d.closingDay} 祝日:${d.skipHoliday?"飛ばす":"納品あり"}）`);
+  const siteNote=d.deliverySitesFixed?"":(sites&&sites.length?` 納品先:${sites.length}件`:"");
+  if(window._saveDataEditLog)window._saveDataEditLog("客先",`${d.name} を保存（サイクル:${d.cycle} 最低保証:${d.mg} 締め日:${d.closingDay} 祝日:${d.skipHoliday?"飛ばす":"納品あり"}${siteNote}）`);
   showToast(renamed?"客先名を変更し、履歴も更新しました":"保存しました");
   render();
 }
@@ -3525,12 +3603,14 @@ function calcMeisaiTotalsFromInvoices(invoices){
   return {subtotal:sub,tax,total:sub+tax};
 }
 function buildMeisaiSheetData(customer, invoices, year, month, sheetName, extra){
+  const parentCustomer=(extra&&extra.parentCustomer)||customer;
   return {
     customer,
+    parentCustomer,
     sheetName: sanitizeSheetName(sheetName),
     year,
     month,
-    closingDay: resolveClosingDay(customer),
+    closingDay: resolveClosingDay(parentCustomer),
     invoices: invoices.map(inv=>({
       invoiceNo: inv.invoiceNo||"",
       deliveryDate: inv.deliveryDate,
@@ -3539,7 +3619,10 @@ function buildMeisaiSheetData(customer, invoices, year, month, sheetName, extra)
     ...(extra||{})
   };
 }
-function collectMeisaiSheets(customer, invoices, year, month){
+function collectMeisaiSheets(customer, invoices, year, month, opts){
+  opts=opts||{};
+  const displayName=opts.displayName||customer;
+  const parentCustomer=opts.parentCustomer||customer;
   const pageSize=14;
   const list=invoices||[];
   const pages=Math.max(1, Math.ceil(list.length/pageSize));
@@ -3547,10 +3630,12 @@ function collectMeisaiSheets(customer, invoices, year, month){
   const sheets=[];
   for(let p=0;p<pages;p++){
     const chunk=list.slice(p*pageSize,(p+1)*pageSize);
-    const base=customer+"_"+year+"年"+month+"月";
+    const base=displayName+"_"+year+"年"+month+"月";
     const sheetName=pages>1?base+"("+(p+1)+")":base;
     const pageTot=calcMeisaiTotalsFromInvoices(chunk);
-    sheets.push(buildMeisaiSheetData(customer, chunk, year, month, sheetName, {
+    sheets.push(buildMeisaiSheetData(displayName, chunk, year, month, sheetName, {
+      parentCustomer,
+      deliverySite:opts.deliverySite||"",
       pageIndex:p+1,
       pageCount:pages,
       grandSubtotal:grand.subtotal,
@@ -3562,6 +3647,36 @@ function collectMeisaiSheets(customer, invoices, year, month){
     }));
   }
   return sheets;
+}
+/** 納品先分割が必要な客先は deliverySite ごとにシートを追加 */
+function appendMeisaiSheetsForCustomer(sheets, customer, invoices, year, month){
+  if(!invoices||!invoices.length)return;
+  if(!shouldSplitMeisaiBySite(customer)){
+    sheets.push(...collectMeisaiSheets(customer,invoices,year,month));
+    return;
+  }
+  const groups=new Map();
+  invoices.forEach(h=>{
+    const site=String(h.deliverySite||"").trim();
+    const key=site||"\0none";
+    if(!groups.has(key))groups.set(key,{site,list:[]});
+    groups.get(key).list.push(h);
+  });
+  const configured=getConfiguredDeliverySites(customer);
+  const keys=[];
+  configured.forEach(s=>{if(groups.has(s))keys.push(s);});
+  groups.forEach((_,key)=>{if(key!=="\0none"&&!keys.includes(key))keys.push(key);});
+  if(groups.has("\0none"))keys.push("\0none");
+  keys.forEach(key=>{
+    const g=groups.get(key);
+    const list=g.list.slice().sort((a,b)=>new Date(a.deliveryDate)-new Date(b.deliveryDate));
+    const display=meisaiDisplayName(customer,key==="\0none"?"":g.site);
+    sheets.push(...collectMeisaiSheets(customer,list,year,month,{
+      displayName:display,
+      parentCustomer:customer,
+      deliverySite:key==="\0none"?"":g.site
+    }));
+  });
 }
 const MEISAI_MAX_ITEM_ROWS=20;
 const MEISAI_FIRST_ITEM_ROW=12;
@@ -3705,7 +3820,7 @@ function gatherPendingMeisaiSheets(){
     const invoices=state.history.filter(h=>isRealInvoice(h)&&h.customer===customer&&dateInRange(h.deliveryDate,from,to));
     invoices.sort((a,b)=>new Date(a.deliveryDate)-new Date(b.deliveryDate));
     if(!invoices.length)return;
-    sheets.push(...collectMeisaiSheets(customer,invoices,year,month));
+    appendMeisaiSheetsForCustomer(sheets,customer,invoices,year,month);
   });
   if(!sheets.length)return {error:"該当期間に発行履歴がありません",sheets:[]};
   return {sheets};
@@ -3727,7 +3842,7 @@ function gatherTodayMeisaiSheets(){
   const sheets=[];
   sheetMap.forEach(({customer,year,month,invoices})=>{
     invoices.sort((a,b)=>new Date(a.deliveryDate)-new Date(b.deliveryDate));
-    sheets.push(...collectMeisaiSheets(customer,invoices,year,month));
+    appendMeisaiSheetsForCustomer(sheets,customer,invoices,year,month);
   });
   return {sheets};
 }
@@ -3747,7 +3862,7 @@ function gatherClosingMeisaiSheets(){
     const invoices=state.history.filter(h=>isRealInvoice(h)&&h.customer===cust.name&&dateInRange(h.deliveryDate,from,to));
     if(!invoices.length)return;
     invoices.sort((a,b)=>new Date(a.deliveryDate)-new Date(b.deliveryDate));
-    sheets.push(...collectMeisaiSheets(cust.name,invoices,baseYear,baseMonth));
+    appendMeisaiSheetsForCustomer(sheets,cust.name,invoices,baseYear,baseMonth);
   });
   if(!sheets.length)return {error:"該当期間に発行履歴がありません",sheets:[]};
   return {sheets};
@@ -3934,8 +4049,9 @@ function gatherMeisaiSheetsByMode(mode){
 }
 function filterMeisaiSheetsByCustomer(sheets,cust){
   if(!cust)return sheets||[];
-  return (sheets||[]).filter(s=>s.customer===cust);
+  return (sheets||[]).filter(s=>(s.parentCustomer||s.customer)===cust||s.customer===cust);
 }
+function meisaiSheetParent(s){return(s&&(s.parentCustomer||s.customer))||"";}
 function reloadMeisaiViewMonth(val){
   state.billingMonth=val;
   const mv=state.meisaiView;
@@ -4106,7 +4222,7 @@ async function exportUnexportedExcel(){
     const invoices=state.history.filter(h=>isRealInvoice(h)&&h.customer===customer&&dateInRange(h.deliveryDate,from,to));
     invoices.sort((a,b)=>new Date(a.deliveryDate)-new Date(b.deliveryDate));
     if(!invoices.length)return;
-    sheets.push(...collectMeisaiSheets(customer,invoices,year,month));
+    appendMeisaiSheetsForCustomer(sheets,customer,invoices,year,month);
   });
   if(!sheets.length){showToast("該当期間に発行履歴がありません","error");return;}
   if(!confirmMeisaiOverflow(sheets))return;
@@ -4149,7 +4265,7 @@ async function exportTodayExcel() {
   const sheets = [];
   sheetMap.forEach(({ customer, year, month, invoices }) => {
     invoices.sort((a, b) => new Date(a.deliveryDate) - new Date(b.deliveryDate));
-    sheets.push(...collectMeisaiSheets(customer, invoices, year, month));
+    appendMeisaiSheetsForCustomer(sheets, customer, invoices, year, month);
   });
   if (!confirmMeisaiOverflow(sheets)) return;
   const fname = `請求明細書_${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日.xlsx`;
@@ -4178,7 +4294,7 @@ async function exportClosingExcel() {
     );
     if (invoices.length === 0) return;
     invoices.sort((a, b) => new Date(a.deliveryDate) - new Date(b.deliveryDate));
-    sheets.push(...collectMeisaiSheets(cust.name, invoices, baseYear, baseMonth));
+    appendMeisaiSheetsForCustomer(sheets, cust.name, invoices, baseYear, baseMonth);
   });
 
   if (!sheets.length) { showToast("該当期間に発行履歴がありません", "error"); return; }
@@ -4235,26 +4351,50 @@ function exportMeisaiJson() {
 
     invoices.sort((a, b) => new Date(a.deliveryDate) - new Date(b.deliveryDate));
 
-    // シート名: 客先名_YYYY年M月
-    const sheetName = cust.name + "_" + billingYear + "年" + billingMonth + "月";
+    const pushMeisaiJsonGroup=(displayName,parentName,site,list)=>{
+      meisaiData.push({
+        customer:    displayName,
+        parentCustomer: parentName,
+        deliverySite: site||"",
+        sheetName:   displayName + "_" + billingYear + "年" + billingMonth + "月",
+        year:        billingYear,
+        month:       billingMonth,
+        closingDay:  cd,
+        periodFrom:  fmtDate(from),
+        periodTo:    fmtDate(to),
+        invoices: list.map(inv => ({
+          invoiceNo:    inv.invoiceNo || "",
+          deliveryDate: fmtDate(new Date(inv.deliveryDate)),
+          deliverySite: inv.deliverySite || "",
+          items: (inv.items || []).map(it => ({
+            name:  it.name  || "",
+            price: it.price || 0,
+            qty:   parseFloat(it.qty) || 0
+          })).filter(it => it.name && it.qty !== 0 && !it.isDeliverySite)
+        }))
+      });
+    };
 
-    meisaiData.push({
-      customer:    cust.name,
-      sheetName:   sheetName,
-      year:        billingYear,
-      month:       billingMonth,
-      closingDay:  cd,
-      periodFrom:  fmtDate(from),
-      periodTo:    fmtDate(to),
-      invoices: invoices.map(inv => ({
-        invoiceNo:    inv.invoiceNo || "",
-        deliveryDate: fmtDate(new Date(inv.deliveryDate)),
-        items: (inv.items || []).map(it => ({
-          name:  it.name  || "",
-          price: it.price || 0,
-          qty:   parseFloat(it.qty) || 0
-        })).filter(it => it.name && it.qty > 0)
-      }))
+    if(!shouldSplitMeisaiBySite(cust.name)){
+      pushMeisaiJsonGroup(cust.name,cust.name,"",invoices);
+      return;
+    }
+    const groups=new Map();
+    invoices.forEach(h=>{
+      const site=String(h.deliverySite||"").trim();
+      const key=site||"\0none";
+      if(!groups.has(key))groups.set(key,{site,list:[]});
+      groups.get(key).list.push(h);
+    });
+    const configured=getConfiguredDeliverySites(cust.name);
+    const keys=[];
+    configured.forEach(s=>{if(groups.has(s))keys.push(s);});
+    groups.forEach((_,key)=>{if(key!=="\0none"&&!keys.includes(key))keys.push(key);});
+    if(groups.has("\0none"))keys.push("\0none");
+    keys.forEach(key=>{
+      const g=groups.get(key);
+      const display=meisaiDisplayName(cust.name,key==="\0none"?"":g.site);
+      pushMeisaiJsonGroup(display,cust.name,key==="\0none"?"":g.site,g.list);
     });
   });
 
@@ -4388,9 +4528,14 @@ function renderGuideTab(){
     <div class="guide-note">数量別単価は枚数で単価が切り替わります。都度単価は発行時に単価入力。寸法単価は縦×横（cm）から長辺m×円/mで自動計算します。</div>
   `)}
 
-  ${guideAcc("rodo","🏢 神奈川労働局（納品先の選択）",`
+  ${guideAcc("rodo","🏢 納品先リスト付き客先・神奈川労働局",`
+    <div class="guide-sub">納品先リスト付き客先（請求は納品先別）</div>
+    ${step(1,"客先詳細の「納品先リスト」に事業所などを登録します（単価・サイクル・締めは親で共通）。")}
+    ${step(2,"伝票発行で親客先を選ぶと、納品先プルダウンが出ます。選んだ先は納品書の品目1行目に表示されます。")}
+    ${step(3,"請求明細書は納品先ごとに分かれ、宛名は「親会社名（納品先）」になります。")}
+    <div class="guide-sub">神奈川労働局</div>
     ${step(1,"客先で「神奈川労働局」を選ぶと、納品先（平塚・相模原・藤沢・厚木）を選べます。")}
-    ${step(2,"選んだ納品先は、印刷時に品目の1行目に表示されます。")}
+    ${step(2,"選んだ納品先は、印刷時に品目の1行目に表示されます。請求明細書は親会社1枚のままです。")}
   `)}
 
   ${guideAcc("history","📜 発行履歴・没伝票・発行ログ",`
@@ -4418,7 +4563,8 @@ function renderGuideTab(){
     ${step(2,"客先管理・商品管理・単価対応表・修正記録が使えます。")}
     <div class="guide-sub">客先の追加</div>
     ${step(1,"「＋ 客先追加」で客先名・最低保証・納品サイクルを設定します。")}
-    ${step(2,"「詳細編集」で締め日（20日 / 25日 / 月末）や単価を設定します。")}
+    ${step(2,"親会社＋複数納品先で単価を共通にしたいときは、詳細編集の「納品先リスト」に登録します（請求は納品先別）。")}
+    ${step(3,"「詳細編集」で締め日（20日 / 25日 / 月末）や単価を設定します。")}
     <div class="guide-sub">商品・単価</div>
     ${step(1,"商品管理で品番・品名を追加し、単価対応表または客先詳細で単価を登録します。")}
     ${step(2,"カーテンなど枚数で単価が変わる品目は「数量別単価」を使います。")}
@@ -4823,6 +4969,8 @@ window.dismissInvoiceGapRange=dismissInvoiceGapRange;
 window.restoreInvoiceGap=restoreInvoiceGap;
 window.moveDetailPrice=moveDetailPrice;
 window.removeDetailPrice=removeDetailPrice;
+window.addCustomerDeliverySite=addCustomerDeliverySite;
+window.removeCustomerDeliverySite=removeCustomerDeliverySite;
 
 function selectCustomerFromSidebar(customerName,dateStr){
   state.correctingHistId=null;
@@ -4831,7 +4979,7 @@ function selectCustomerFromSidebar(customerName,dateStr){
   state.issue.customer=customerName;
   resetIssueCustomItems();
   state.issue.deliveryDate=dateStr||toInput(nextDelivery(customerName));
-  state.issue.deliverySite=isKanagawaRodoCustomer(customerName)?(state.issue.deliverySite||KANAGAWA_RODO_SITES[0]):"";
+  state.issue.deliverySite=defaultIssueDeliverySite(customerName,state.issue.deliverySite||"");
   const cp=state.prices.filter(p=>p.customer===customerName);
   state.issue.items=cp.map(p=>{
     const item={...p,qty:""};
