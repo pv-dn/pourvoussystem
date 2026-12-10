@@ -452,6 +452,7 @@ const TABS=["伝票発行","発行履歴","📊 売上統計","📂 データ","
 const DAY_NAMES=["日","月","火","水","木","金","土"];
 /** 更新情報: 機能更新と機能的なバグ修正のみ（文言調整・Tipsは載せない）。新しいものを先頭へ。 */
 const APP_UPDATES=[
+  {date:"2026-12-10",kind:"改善",title:"客先の単価設定方法を連続登録で維持",items:["固定／都度／数量別／寸法を一度選ぶと、変更するまで次の品目追加にもそのまま使う","追加後は商品コードにフォーカスが戻り、続けて登録しやすい"]},
   {date:"2026-12-10",kind:"改善",title:"商品管理の追加欄を上部に固定",items:["商品コード・品名・読みの入力を画面上側に常時表示","追加後もフォームが残り、続けて登録しやすい（Enterでも追加可）"]},
   {date:"2026-12-10",kind:"機能",title:"納品先グループ（単価共通・請求は納品先別）",items:["客先追加で「通常」か「納品先グループ」を選べる","納品先グループは親1件で単価・サイクル・締めを共通にし、発行時に納品先を選ぶ","請求明細書は納品先ごとに分かれ、宛名は「親会社名（納品先）」","神奈川労働局の請求は従来どおり1枚のまま"]},
   {date:"2026-12-07",kind:"修正",title:"データタブの品目登録・文字入力",items:["客先詳細で単価方法を選んでも、選んだ品目が消えないようにした","検索や日本語入力中に画面が描き直されて入力できない不具合を修正","クラウド同期中も、入力中の内容を壊さないようにした"]},
@@ -2800,7 +2801,7 @@ function openCustomerDetail(id){
     deliverySites:isRodoFixed?KANAGAWA_RODO_SITES.slice():normalizeDeliverySites(c.deliverySites),
     deliverySitesFixed:isRodoFixed,
     prices:custPrices.map(p=>({...p,qtyTiers:p.qtyTiers?p.qtyTiers.map(t=>({...t})):undefined})),
-    newPriceMode:"",
+    newPriceMode:state.lastDetailPriceMode||"",
     newPriceCode:"",
     newPriceName:"",
     newPriceValue:"",
@@ -3009,6 +3010,7 @@ function renderCustomerDetail(){
       <div style="margin-bottom:10px;max-width:280px">
         <label class="lbl">単価設定方法（必須）</label>
         ${priceModeSelectHtml(addPriceMode,`onchange="setDetailNewPriceMode(this.value)"`)}
+        <div style="font-size:11px;color:#888;margin-top:4px">一度選ぶと、変更するまで次の品目にも使います</div>
       </div>
       ${addFields}
     </div>
@@ -3047,6 +3049,7 @@ function setDetailNewCode(v){
 function setDetailNewPriceMode(mode){
   if(!state.customerDetail)return;
   state.customerDetail.newPriceMode=mode||"";
+  state.lastDetailPriceMode=mode||"";
   if(mode==="tiered"){
     const base=parseInt(state.customerDetail.newPriceValue)||0;
     if(!state.customerDetail.newPriceTiers||!state.customerDetail.newPriceTiers.length){
@@ -3150,13 +3153,18 @@ function addDetailPrice(){
     row.price=price;
   }
   d.prices.push(row);
-  d.newPriceMode="";
+  // 単価設定方法は変更するまで維持（連続登録用）
+  if(d.newPriceMode)state.lastDetailPriceMode=d.newPriceMode;
   d.newPriceCode="";
   d.newPriceName="";
   d.newPriceValue="";
   d.newMeterRate="";
   d.newPriceTiers=DEFAULT_QTY_TIERS();
   render();
+  setTimeout(()=>{
+    const sel=document.getElementById("dp-code");
+    if(sel)sel.focus();
+  },40);
 }
 
 function removeDetailPrice(i){
