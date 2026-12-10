@@ -452,6 +452,7 @@ const TABS=["伝票発行","発行履歴","📊 売上統計","📂 データ","
 const DAY_NAMES=["日","月","火","水","木","金","土"];
 /** 更新情報: 機能更新と機能的なバグ修正のみ（文言調整・Tipsは載せない）。新しいものを先頭へ。 */
 const APP_UPDATES=[
+  {date:"2026-12-10",kind:"改善",title:"商品管理の追加欄を上部に固定",items:["商品コード・品名・読みの入力を画面上側に常時表示","追加後もフォームが残り、続けて登録しやすい（Enterでも追加可）"]},
   {date:"2026-12-10",kind:"機能",title:"納品先グループ（単価共通・請求は納品先別）",items:["客先追加で「通常」か「納品先グループ」を選べる","納品先グループは親1件で単価・サイクル・締めを共通にし、発行時に納品先を選ぶ","請求明細書は納品先ごとに分かれ、宛名は「親会社名（納品先）」","神奈川労働局の請求は従来どおり1枚のまま"]},
   {date:"2026-12-07",kind:"修正",title:"データタブの品目登録・文字入力",items:["客先詳細で単価方法を選んでも、選んだ品目が消えないようにした","検索や日本語入力中に画面が描き直されて入力できない不具合を修正","クラウド同期中も、入力中の内容を壊さないようにした"]},
   {date:"2026-10-28",kind:"機能",title:"備考の印刷文字サイズ",items:["伝票発行の備考で「小／標準／大／特大」を選べる","選んだサイズが納品書の備考に反映される（枠の高さは変えない）","未設定の古い伝票はこれまでどおり標準サイズ"]},
@@ -3366,15 +3367,19 @@ function renderProductTab(){
     </div>`;
     return`<div style="display:flex;align-items:center;gap:8px;padding:8px 10px;border:.5px solid #e8e5df;border-radius:8px"><span class="code-badge" style="min-width:48px;text-align:center">${p.code}</span><span style="flex:1;font-size:13px">${p.name}${yomiHint}</span><button class="btn-edit" onclick="state.editingProduct={code:'${p.code}',name:'${nameEsc}',yomi:'${yomiEsc}',yomiManual:${p.yomi?"true":"false"}};render()">編集</button><button class="btn-danger" onclick="deleteProduct('${p.code}')">削除</button></div>`;
   }).join("");
-  if(state.showAddProduct&&!state.newProduct.code){state.newProduct.code=nextProductCode();}
-  const addForm=state.showAddProduct?`<div class="card" style="background:#fffef7;margin-bottom:16px"><div style="display:grid;grid-template-columns:120px 1fr 1fr auto;gap:10px;align-items:end">
-    <div><label class="lbl">商品コード（自動）</label><input value="${escAttr(state.newProduct.code)}" oninput="state.newProduct.code=this.value;updateNewProductDupHint()"></div>
-    <div><label class="lbl">品名</label><input placeholder="品名" value="${escAttr(state.newProduct.name)}" oninput="syncNewProductName(this)"></div>
-    <div><label class="lbl">読み（ひらがな）</label><input id="new-product-yomi" placeholder="例: ゆかた" value="${escAttr(state.newProduct.yomi||"")}" oninput="state.newProduct.yomi=this.value;state.newProduct.yomiManual=true"></div>
-    <button class="btn-primary" onclick="addProduct()">追加</button></div>
-    <div style="margin-top:6px;font-size:12px;color:#888">新規登録では、品名に入れた文字が読み欄にもそのまま入ります（カタカナはひらがなに）。漢字のときは読みをひらがなに直してください。</div>
+  if(!state.newProduct)state.newProduct={code:"",name:"",yomi:"",yomiManual:false};
+  if(!state.newProduct.code)state.newProduct.code=nextProductCode();
+  const addForm=`<div class="card" style="background:#fffef7;margin-bottom:12px">
+    <div style="font-size:14px;font-weight:700;color:#1a1a2e;margin-bottom:10px">商品を追加</div>
+    <div style="display:grid;grid-template-columns:120px 1fr 1fr auto;gap:10px;align-items:end">
+      <div><label class="lbl">商品コード（自動）</label><input value="${escAttr(state.newProduct.code)}" oninput="state.newProduct.code=this.value;updateNewProductDupHint()"></div>
+      <div><label class="lbl">品名</label><input id="new-product-name" placeholder="品名" value="${escAttr(state.newProduct.name)}" oninput="syncNewProductName(this)" onkeydown="if(event.key==='Enter'){event.preventDefault();addProduct();}"></div>
+      <div><label class="lbl">読み（ひらがな）</label><input id="new-product-yomi" placeholder="例: ゆかた" value="${escAttr(state.newProduct.yomi||"")}" oninput="state.newProduct.yomi=this.value;state.newProduct.yomiManual=true" onkeydown="if(event.key==='Enter'){event.preventDefault();addProduct();}"></div>
+      <button class="btn-primary" onclick="addProduct()">追加</button>
+    </div>
+    <div style="margin-top:6px;font-size:12px;color:#888">品名に入れた文字が読み欄にも入ります（カタカナはひらがなに）。漢字のときは読みをひらがなに直してください。Enterでも追加できます。</div>
     <div id="new-product-dup-hint" style="display:none;margin-top:10px;padding:8px 12px;background:#fff5f5;border:1px solid #ef9a9a;border-radius:6px;font-size:13px;color:#b71c1c;line-height:1.5"></div>
-  </div>`:"";
+  </div>`;
   const otherList=productsInOtherInitial();
   const otherOpen=state.showOtherYomiList!==false;
   const otherRows=otherList.map(p=>{
@@ -3392,13 +3397,18 @@ function renderProductTab(){
     </div>
     ${otherOpen?`<div style="margin-top:8px;font-size:12px;color:#666;line-height:1.6;margin-bottom:6px">ここに出ているのは、ひらがなの読みがまだ入っていない品目です。「読みを入れる」で登録すると、あかさたなの該当行に入ります。</div>${otherRows}`:""}
   </div>`:"";
-  return`<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;gap:12px;flex-wrap:wrap"><h2 style="font-size:20px;font-weight:600;color:#1a1a2e;margin:0">商品管理</h2><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${productSortButtonsHtml("productSort","productInitial")}${productSearchInputHtml("productSearch")}<button class="btn-primary" onclick="state.showAddProduct=!state.showAddProduct;state.newProduct={code:'',name:'',yomi:'',yomiManual:false};render()">＋ 商品追加</button></div></div>
+  return`<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;gap:12px;flex-wrap:wrap"><h2 style="font-size:20px;font-weight:600;color:#1a1a2e;margin:0">商品管理</h2></div>
+  ${addForm}
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;gap:12px;flex-wrap:wrap">
+    <div style="font-size:13px;color:#666;font-weight:600">登録一覧</div>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${productSortButtonsHtml("productSort","productInitial")}${productSearchInputHtml("productSearch")}</div>
+  </div>
   <div class="card" style="margin-bottom:12px;padding:12px 14px">
     <div style="font-size:12px;color:#888;margin-bottom:6px">頭文字で絞り込み（${state.productSort==="name"?"読みのあいうえお":"品番の英数字"}）・${sorted.length}件</div>
     ${productInitialChipsHtml(state.productSort||"code","productInitial")}
   </div>
   ${otherCard}
-  ${addForm}<div class="card"><div style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px">${items||`<div style="grid-column:1/-1;color:#888;padding:12px">該当する商品がありません</div>`}</div></div>`;
+  <div class="card"><div style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px">${items||`<div style="grid-column:1/-1;color:#888;padding:12px">該当する商品がありません</div>`}</div></div>`;
 }
 function saveProduct(oldCode){
   const ep=state.editingProduct;
@@ -3443,9 +3453,12 @@ function addProduct(){
   if(sameName){showToast(`同じ品名が既に登録されています（${sameName.code}）`,"error");updateNewProductDupHint();return;}
   state.products.push({code,name,yomi});
   if(window._saveDataEditLog)window._saveDataEditLog("商品",`${code} ${name} を追加`);
-  state.newProduct={code:"",name:"",yomi:"",yomiManual:false};state.showAddProduct=false;
+  state.newProduct={code:nextProductCode(),name:"",yomi:"",yomiManual:false};
+  state.showAddProduct=true;
   save("pv_products",state.products);if(window._fsSave)window._fsSave("pv_products",state.products);
-  showToast("追加しました");render();
+  showToast("追加しました");
+  render();
+  setTimeout(()=>{const el=document.getElementById("new-product-name");if(el)el.focus();},40);
 }
 
 // --- Price Tab ---
