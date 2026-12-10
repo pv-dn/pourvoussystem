@@ -452,7 +452,7 @@ const TABS=["伝票発行","発行履歴","📊 売上統計","📂 データ","
 const DAY_NAMES=["日","月","火","水","木","金","土"];
 /** 更新情報: 機能更新と機能的なバグ修正のみ（文言調整・Tipsは載せない）。新しいものを先頭へ。 */
 const APP_UPDATES=[
-  {date:"2026-12-10",kind:"機能",title:"納品先リスト付き客先（請求は納品先別）",items:["客先詳細で納品先を登録できる（単価・サイクル・締めは親で共通）","伝票発行で納品先を選ぶと、納品書の品目1行目に表示される","請求明細書は納品先ごとに分かれ、宛名は「親会社名（納品先）」","神奈川労働局の請求は従来どおり1枚のまま"]},
+  {date:"2026-12-10",kind:"機能",title:"納品先グループ（単価共通・請求は納品先別）",items:["客先追加で「通常」か「納品先グループ」を選べる","納品先グループは親1件で単価・サイクル・締めを共通にし、発行時に納品先を選ぶ","請求明細書は納品先ごとに分かれ、宛名は「親会社名（納品先）」","神奈川労働局の請求は従来どおり1枚のまま"]},
   {date:"2026-12-07",kind:"修正",title:"データタブの品目登録・文字入力",items:["客先詳細で単価方法を選んでも、選んだ品目が消えないようにした","検索や日本語入力中に画面が描き直されて入力できない不具合を修正","クラウド同期中も、入力中の内容を壊さないようにした"]},
   {date:"2026-10-28",kind:"機能",title:"備考の印刷文字サイズ",items:["伝票発行の備考で「小／標準／大／特大」を選べる","選んだサイズが納品書の備考に反映される（枠の高さは変えない）","未設定の古い伝票はこれまでどおり標準サイズ"]},
   {date:"2026-10-18",kind:"改善",title:"品目の読みは入力どおり（自動推定なし）",items:["新規・編集とも、品名に入れた文字が読み欄にそのまま入る（カタカナはひらがなに）","あかさたな分けは登録した読みだけを使う（辞書の自動推定はやめた）","漢字の品目は読みをひらがなで入れてください"]},
@@ -547,6 +547,9 @@ function getIssueDeliverySites(name){
 function customerRequiresDeliverySite(name){return getIssueDeliverySites(name).length>0;}
 /** 請求明細書を納品先ごとに分けるか（労働局は false） */
 function shouldSplitMeisaiBySite(name){return getConfiguredDeliverySites(name).length>0;}
+/** 納品先グループ（親1件・単価共通・請求は納品先別） */
+function isDeliverySiteGroupCustomer(name){return shouldSplitMeisaiBySite(name);}
+function emptyNewCustomer(){return{id:"",name:"",cycle:"",mg:"",mode:"normal",deliverySites:[]};}
 function meisaiDisplayName(customer,site){
   const c=customer||"（客先不明）";
   const s=String(site||"").trim();
@@ -593,7 +596,7 @@ let state={
   customerDetail:null,
   showAddProduct:false,
   showAddPrice:false,
-  newCustomer:{id:"",name:"",cycle:"",mg:""},
+  newCustomer:{id:"",name:"",cycle:"",mg:"",mode:"normal",deliverySites:[]},
   newProduct:{code:"",name:"",yomi:""},
   newPrice:{customer:"",code:"",name:"",price:""},
   openFolders:{},
@@ -2735,22 +2738,48 @@ function renderCustomerTab(){
   const filtered=state.customers.filter(c=>!search||c.name.includes(search)||c.id.includes(search));
   const rows=filtered.map(c=>{
     const cd=state.closingDays[c.name];const cdLabel=cd===0?"月末〆":cd?cd+"日〆":"—";
-    return`<tr><td style="width:70px"><span class="code-badge">${c.id}</span></td><td><a href="#" onclick="openCustomerDetail('${c.id}');return false;" style="color:#1a73e8;text-decoration:none;font-weight:500">${c.name}</a></td><td style="width:120px">${state.minG[c.name]>0?"¥"+(state.minG[c.name]).toLocaleString():"—"}</td><td style="width:120px">${formatCycleLabelHtml(getCycleForCustomer(c.name))}${skipsHolidays(c.name)?'<div style="font-size:10px;color:#b45309">祝日飛ばす</div>':""}</td><td style="width:90px">${cdLabel}</td><td style="width:160px"><div style="display:flex;gap:6px"><button class="btn-edit" onclick="openCustomerDetail('${c.id}')">詳細編集</button><button class="btn-danger" onclick="deleteCustomer('${c.id}')">削除</button></div></td></tr>`;
+    const siteCount=getConfiguredDeliverySites(c.name).length;
+    const groupBadge=siteCount?`<div style="margin-top:3px"><span style="display:inline-block;font-size:11px;background:#1a1a2e;color:#e8d5b7;border-radius:6px;padding:1px 8px">納品先グループ・${siteCount}先</span></div>`:"";
+    return`<tr><td style="width:70px"><span class="code-badge">${c.id}</span></td><td><a href="#" onclick="openCustomerDetail('${c.id}');return false;" style="color:#1a73e8;text-decoration:none;font-weight:500">${c.name}</a>${groupBadge}</td><td style="width:120px">${state.minG[c.name]>0?"¥"+(state.minG[c.name]).toLocaleString():"—"}</td><td style="width:120px">${formatCycleLabelHtml(getCycleForCustomer(c.name))}${skipsHolidays(c.name)?'<div style="font-size:10px;color:#b45309">祝日飛ばす</div>':""}</td><td style="width:90px">${cdLabel}</td><td style="width:160px"><div style="display:flex;gap:6px"><button class="btn-edit" onclick="openCustomerDetail('${c.id}')">詳細編集</button><button class="btn-danger" onclick="deleteCustomer('${c.id}')">削除</button></div></td></tr>`;
   }).join("");
-  if(state.showAddCustomer&&!state.newCustomer.id){const ids=state.customers.map(c=>parseInt(c.id)||0);state.newCustomer.id=String(Math.max(...ids)+1).padStart(3,"0");}
+  if(state.showAddCustomer){
+    if(!state.newCustomer.mode)state.newCustomer.mode="normal";
+    if(!Array.isArray(state.newCustomer.deliverySites))state.newCustomer.deliverySites=[];
+    if(!state.newCustomer.id){const ids=state.customers.map(c=>parseInt(c.id)||0);state.newCustomer.id=String(Math.max(0,...ids)+1).padStart(3,"0");}
+  }
   const DAY_BTN_NEW=["月","火","水","木","金","土","日"];
   const noCycleNew=!state.newCustomer.cycle;
   const noneBtnNew=`<button type="button" onclick="setNewCycleNone()" style="padding:4px 10px;border:1px solid ${noCycleNew?"#1a1a2e":"#ddd"};background:${noCycleNew?"#1a1a2e":"#fff"};color:${noCycleNew?"#e8d5b7":"#333"};border-radius:6px;cursor:pointer;font-size:13px;font-weight:600">設定なし</button>`;
   const cycleBtnsNew=DAY_BTN_NEW.map(day=>{const a=state.newCustomer.cycle.includes(day);return`<button type="button" onclick="toggleNewCycleDay('${day}')" style="padding:4px 10px;border:1px solid ${a?"#1a1a2e":"#ddd"};background:${a?"#1a1a2e":"#fff"};color:${a?"#e8d5b7":"#333"};border-radius:6px;cursor:pointer;font-size:13px">${day}</button>`;}).join("");
+  const modeNormal=state.newCustomer.mode!=="group";
+  const modeGroup=state.newCustomer.mode==="group";
+  const newSiteRows=modeGroup?((state.newCustomer.deliverySites||[]).map((s,i)=>`<div style="display:flex;gap:8px;align-items:center;margin-bottom:8px">
+      <input value="${escAttr(s)}" placeholder="納品先名（例: ○○事業所）" oninput="state.newCustomer.deliverySites[${i}]=this.value" style="flex:1;padding:8px 10px;border:1px solid #ddd;border-radius:8px;font-size:14px">
+      <button type="button" class="btn-danger" onclick="removeNewCustomerDeliverySite(${i})">削除</button>
+    </div>`).join("")||`<div style="font-size:13px;color:#888;margin-bottom:8px">納品先を1件以上追加してください</div>`):"";
   const addForm=state.showAddCustomer?`<div class="card" style="background:#fffef7;margin-bottom:16px">
+    <div style="margin-bottom:14px">
+      <label class="lbl">登録方式</label>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">
+        <button type="button" onclick="setNewCustomerMode('normal')" style="padding:8px 14px;border:1px solid ${modeNormal?"#1a1a2e":"#ddd"};background:${modeNormal?"#1a1a2e":"#fff"};color:${modeNormal?"#e8d5b7":"#333"};border-radius:8px;cursor:pointer;font-size:13px;font-weight:600">通常の客先</button>
+        <button type="button" onclick="setNewCustomerMode('group')" style="padding:8px 14px;border:1px solid ${modeGroup?"#1a1a2e":"#ddd"};background:${modeGroup?"#1a1a2e":"#fff"};color:${modeGroup?"#e8d5b7":"#333"};border-radius:8px;cursor:pointer;font-size:13px;font-weight:600">納品先グループ</button>
+      </div>
+      <div style="font-size:12px;color:#888;margin-top:6px;line-height:1.55">${modeGroup?"親会社1件で単価・サイクル・締めを共通にします。発行時に納品先を選び、請求明細書は納品先ごとに分かれます（宛名は「親会社名（納品先）」）。":"これまでどおり、1客先＝1件として登録します。"}</div>
+    </div>
     <div style="display:grid;grid-template-columns:80px 1fr 160px;gap:10px;margin-bottom:12px">
       <div><label class="lbl">No.（自動）</label><input value="${state.newCustomer.id}" oninput="state.newCustomer.id=this.value"></div>
-      <div><label class="lbl">客先名</label><input placeholder="会社名" value="${state.newCustomer.name}" oninput="state.newCustomer.name=this.value"></div>
+      <div><label class="lbl">${modeGroup?"親会社名":"客先名"}</label><input placeholder="${modeGroup?"親会社名":"会社名"}" value="${state.newCustomer.name}" oninput="state.newCustomer.name=this.value"></div>
       <div><label class="lbl">最低保証金額</label><input type="number" value="${state.newCustomer.mg||""}" oninput="state.newCustomer.mg=parseInt(this.value)||0" placeholder="0"></div>
     </div>
+    ${modeGroup?`<div style="margin-bottom:14px;padding:12px;border:1px dashed #c5b89a;border-radius:10px;background:#faf8f3">
+      <label class="lbl">納品先</label>
+      <div style="font-size:12px;color:#888;margin:4px 0 10px;line-height:1.5">あとから詳細編集でも追加・変更できます。</div>
+      ${newSiteRows}
+      <button type="button" onclick="addNewCustomerDeliverySite()" style="padding:7px 14px;border:1px solid #1a1a2e;background:#fff;color:#1a1a2e;border-radius:6px;cursor:pointer;font-size:13px;font-weight:600">＋ 納品先を追加</button>
+    </div>`:""}
     <div style="margin-bottom:12px"><label class="lbl">納品サイクル</label><div style="display:flex;gap:6px;margin-top:4px;flex-wrap:wrap">${noneBtnNew}${cycleBtnsNew}</div><div style="font-size:12px;color:#888;margin-top:4px">選択中：<strong>${formatCycleLabelHtml(state.newCustomer.cycle)}</strong></div></div>
     <button class="btn-primary" onclick="addCustomer()">追加</button></div>`:"";
-  return`<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:20px"><h2 style="font-size:20px;font-weight:600;color:#1a1a2e;margin:0">客先管理</h2><button class="btn-primary" onclick="state.showAddCustomer=!state.showAddCustomer;state.newCustomer={id:'',name:'',cycle:'',mg:''};render()">＋ 客先追加</button></div>
+  return`<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:20px"><h2 style="font-size:20px;font-weight:600;color:#1a1a2e;margin:0">客先管理</h2><button class="btn-primary" onclick="state.showAddCustomer=!state.showAddCustomer;state.newCustomer=emptyNewCustomer();render()">＋ 客先追加</button></div>
   ${addForm}<div class="card">
   <input type="text" data-search-key="custSearch" placeholder="客先名・No.で検索" value="${escAttr(search)}" oninput="onLiveSearchInput(this,'custSearch',event)" oncompositionend="onLiveSearchCompositionEnd(this,'custSearch')" style="margin-bottom:12px">
   <div style="font-size:12px;color:#888;margin-bottom:8px">${filtered.length} 件</div>
@@ -2929,12 +2958,12 @@ function renderCustomerDetail(){
   </div>
 
   <div class="card">
-    <h3>納品先リスト</h3>
+    <h3>納品先グループ</h3>
     ${d.deliverySitesFixed?`
-      <div style="font-size:12px;color:#888;margin:-4px 0 10px;line-height:1.5">神奈川労働局は固定の納品先です。請求明細書は親会社1枚のままです。</div>
+      <div style="font-size:12px;color:#888;margin:-4px 0 10px;line-height:1.5">神奈川労働局は固定の納品先です。請求明細書は親会社1枚のままです（納品先グループとは別扱い）。</div>
       <ul style="margin:0;padding-left:18px;font-size:14px;line-height:1.8">${(d.deliverySites||[]).map(s=>`<li>${s}</li>`).join("")}</ul>
     `:`
-      <div style="font-size:12px;color:#888;margin:-4px 0 10px;line-height:1.5">登録すると発行時に選べます。単価・サイクル・締めは親で共通。請求明細書は納品先ごとに分かれ、宛名は「親会社名（納品先）」になります。</div>
+      <div style="font-size:12px;color:#888;margin:-4px 0 10px;line-height:1.5">納品先を登録すると「納品先グループ」になります。単価・サイクル・締めは親で共通。請求明細書は納品先ごとに分かれ、宛名は「親会社名（納品先）」です。空にすると通常の客先に戻ります。</div>
       ${(d.deliverySites||[]).map((s,i)=>`<div style="display:flex;gap:8px;align-items:center;margin-bottom:8px">
         <input value="${escAttr(s)}" placeholder="納品先名" oninput="state.customerDetail.deliverySites[${i}]=this.value" style="flex:1;padding:8px 10px;border:1px solid #ddd;border-radius:8px;font-size:14px">
         <button type="button" class="btn-danger" onclick="removeCustomerDeliverySite(${i})">削除</button>
@@ -3274,12 +3303,43 @@ function addCustomer(){
   const nc=state.newCustomer;
   if(!nc.id||!nc.name){showToast("Noと客先名を入力してください","error");return;}
   if(state.customers.find(c=>c.id===nc.id)){showToast("同じNoが存在します","error");return;}
-  state.customers.push({id:nc.id,name:nc.name});
+  if(state.customers.find(c=>c.name===nc.name)){showToast("同じ客先名が存在します","error");return;}
+  const isGroup=nc.mode==="group";
+  const sites=isGroup?normalizeDeliverySites(nc.deliverySites):[];
+  if(isGroup&&!sites.length){showToast("納品先グループでは納品先を1件以上入れてください","error");return;}
+  const row={id:nc.id,name:nc.name};
+  if(sites.length)row.deliverySites=sites;
+  state.customers.push(row);
   if(nc.cycle)DELIVERY_CYCLES[nc.name]=nc.cycle;
   if(nc.mg)state.minG[nc.name]=parseInt(nc.mg)||0;
-  const _nc={...nc};state.newCustomer={id:"",name:"",cycle:"",mg:""};state.showAddCustomer=false;save("pv_customers",state.customers);save("pv_min",state.minG);saveCycles();if(window._fsSave){window._fsSave("pv_customers",state.customers);window._fsSave("pv_min",state.minG);}
-  if(window._saveDataEditLog)window._saveDataEditLog("客先",`${_nc.name}（No.${_nc.id}）を追加`);
-  showToast("追加しました");render();
+  const _nc={...nc,deliverySites:sites};
+  state.newCustomer=emptyNewCustomer();
+  state.showAddCustomer=false;
+  save("pv_customers",state.customers);save("pv_min",state.minG);saveCycles();
+  if(window._fsSave){window._fsSave("pv_customers",state.customers);window._fsSave("pv_min",state.minG);}
+  if(window._saveDataEditLog)window._saveDataEditLog("客先",`${_nc.name}（No.${_nc.id}）${sites.length?` 納品先グループ:${sites.length}先`:""}を追加`);
+  showToast(sites.length?"納品先グループとして追加しました":"追加しました");
+  render();
+}
+function setNewCustomerMode(mode){
+  if(!state.newCustomer)state.newCustomer=emptyNewCustomer();
+  state.newCustomer.mode=mode==="group"?"group":"normal";
+  if(state.newCustomer.mode==="group"&&!(state.newCustomer.deliverySites||[]).length){
+    state.newCustomer.deliverySites=[""];
+  }
+  render();
+}
+function addNewCustomerDeliverySite(){
+  if(!state.newCustomer)state.newCustomer=emptyNewCustomer();
+  if(!Array.isArray(state.newCustomer.deliverySites))state.newCustomer.deliverySites=[];
+  state.newCustomer.deliverySites.push("");
+  state.newCustomer.mode="group";
+  render();
+}
+function removeNewCustomerDeliverySite(i){
+  if(!state.newCustomer||!Array.isArray(state.newCustomer.deliverySites))return;
+  state.newCustomer.deliverySites.splice(i,1);
+  render();
 }
 
 function toggleNewCycleDay(day){const order=["月","火","水","木","金","土","日"];let c=state.newCustomer.cycle;if(c.includes(day)){c=c.replace(day,"");}else{c=c+day;}state.newCustomer.cycle=order.filter(x=>c.includes(x)).join("");render();}
@@ -4528,14 +4588,14 @@ function renderGuideTab(){
     <div class="guide-note">数量別単価は枚数で単価が切り替わります。都度単価は発行時に単価入力。寸法単価は縦×横（cm）から長辺m×円/mで自動計算します。</div>
   `)}
 
-  ${guideAcc("rodo","🏢 納品先リスト付き客先・神奈川労働局",`
-    <div class="guide-sub">納品先リスト付き客先（請求は納品先別）</div>
-    ${step(1,"客先詳細の「納品先リスト」に事業所などを登録します（単価・サイクル・締めは親で共通）。")}
-    ${step(2,"伝票発行で親客先を選ぶと、納品先プルダウンが出ます。選んだ先は納品書の品目1行目に表示されます。")}
+  ${guideAcc("rodo","🏢 納品先グループ・神奈川労働局",`
+    <div class="guide-sub">納品先グループ（単価共通・請求は納品先別）</div>
+    ${step(1,"客先追加で「納品先グループ」を選び、親会社名と納品先を登録します。")}
+    ${step(2,"単価・サイクル・締めは親で共通。伝票発行で親を選ぶと納品先プルダウンが出ます（納品書の品目1行目に表示）。")}
     ${step(3,"請求明細書は納品先ごとに分かれ、宛名は「親会社名（納品先）」になります。")}
     <div class="guide-sub">神奈川労働局</div>
     ${step(1,"客先で「神奈川労働局」を選ぶと、納品先（平塚・相模原・藤沢・厚木）を選べます。")}
-    ${step(2,"選んだ納品先は、印刷時に品目の1行目に表示されます。請求明細書は親会社1枚のままです。")}
+    ${step(2,"選んだ納品先は、印刷時に品目の1行目に表示されます。請求明細書は親会社1枚のままです（納品先グループとは別扱い）。")}
   `)}
 
   ${guideAcc("history","📜 発行履歴・没伝票・発行ログ",`
@@ -4562,8 +4622,8 @@ function renderGuideTab(){
     ${step(1,"「📂 データ」タブを開き、自分のログインパスワードで認証します。")}
     ${step(2,"客先管理・商品管理・単価対応表・修正記録が使えます。")}
     <div class="guide-sub">客先の追加</div>
-    ${step(1,"「＋ 客先追加」で客先名・最低保証・納品サイクルを設定します。")}
-    ${step(2,"親会社＋複数納品先で単価を共通にしたいときは、詳細編集の「納品先リスト」に登録します（請求は納品先別）。")}
+    ${step(1,"「＋ 客先追加」で登録方式を選びます。「通常の客先」か「納品先グループ」。")}
+    ${step(2,"納品先グループは親会社名＋納品先を登録（単価共通・請求は納品先別）。通常はこれまでどおり1件登録。")}
     ${step(3,"「詳細編集」で締め日（20日 / 25日 / 月末）や単価を設定します。")}
     <div class="guide-sub">商品・単価</div>
     ${step(1,"商品管理で品番・品名を追加し、単価対応表または客先詳細で単価を登録します。")}
@@ -4971,6 +5031,9 @@ window.moveDetailPrice=moveDetailPrice;
 window.removeDetailPrice=removeDetailPrice;
 window.addCustomerDeliverySite=addCustomerDeliverySite;
 window.removeCustomerDeliverySite=removeCustomerDeliverySite;
+window.setNewCustomerMode=setNewCustomerMode;
+window.addNewCustomerDeliverySite=addNewCustomerDeliverySite;
+window.removeNewCustomerDeliverySite=removeNewCustomerDeliverySite;
 
 function selectCustomerFromSidebar(customerName,dateStr){
   state.correctingHistId=null;
