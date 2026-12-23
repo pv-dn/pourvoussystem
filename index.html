@@ -15,7 +15,7 @@
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
 <script type="module">
 import { initializeApp, deleteApp } from "https://www.gstatic.com/firebasejs/12.13.0/firebase-app.js";
-import { getFirestore, doc, setDoc, getDoc, onSnapshot, collection, addDoc, query, orderBy, limit, getDocs, runTransaction } from "https://www.gstatic.com/firebasejs/12.13.0/firebase-firestore.js";
+import { getFirestore, doc, setDoc, getDoc, deleteDoc, onSnapshot, collection, addDoc, query, orderBy, limit, getDocs, runTransaction } from "https://www.gstatic.com/firebasejs/12.13.0/firebase-firestore.js";
 import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged, createUserWithEmailAndPassword, updatePassword } from "https://www.gstatic.com/firebasejs/12.13.0/firebase-auth.js";
 
 const firebaseConfig = {
@@ -133,10 +133,132 @@ const FS_KEYS = {
   pv_githubPAT: "githubPAT"
 };
 
+const HISTORY_CHUNK_BYTES = 700000;
+const HISTORY_LEGACY_MAX_BYTES = 900000;
+
+function utf8ByteLength(s) {
+  return new TextEncoder().encode(String(s || "")).length;
+}
+function parseHistoryValue(raw) {
+  try {
+    const val = typeof raw === "string" ? JSON.parse(raw) : (raw || []);
+    return Array.isArray(val) ? val : [];
+  } catch {
+    return [];
+  }
+}
+function historyIdKey(id) {
+  return id == null ? "" : String(id);
+}
+function splitHistoryChunks(history) {
+  const list = Array.isArray(history) ? history : [];
+  const chunks = [];
+  let cur = [];
+  let bytes = 2;
+  list.forEach(rec => {
+    const piece = JSON.stringify(rec);
+    const add = utf8ByteLength(piece) + (cur.length ? 1 : 0);
+    if (cur.length && bytes + add > HISTORY_CHUNK_BYTES) {
+      chunks.push(cur);
+      cur = [rec];
+      bytes = 2 + utf8ByteLength(piece);
+    } else {
+      cur.push(rec);
+      bytes += add;
+    }
+  });
+  chunks.push(cur);
+  return chunks;
+}
+async function readHistoryFromCloud() {
+  const metaSnap = await getDoc(doc(db, "pvdata", "historyMeta"));
+  const chunkCount = metaSnap.exists() ? Number(metaSnap.data().chunkCount) || 0 : 0;
+  if (chunkCount > 0) {
+    const all = [];
+    for (let i = 0; i < chunkCount; i++) {
+      const snap = await getDoc(doc(db, "pvdata", "historyPart" + i));
+      if (snap.exists()) all.push(...parseHistoryValue(snap.data().value));
+    }
+    return all;
+  }
+  const snap = await getDoc(doc(db, "pvdata", "history"));
+  if (!snap.exists()) return null;
+  return parseHistoryValue(snap.data().value);
+}
+async function readHistoryInTx(transaction) {
+  const metaSnap = await transaction.get(doc(db, "pvdata", "historyMeta"));
+  const chunkCount = metaSnap.exists() ? Number(metaSnap.data().chunkCount) || 0 : 0;
+  if (chunkCount > 0) {
+    const all = [];
+    for (let i = 0; i < chunkCount; i++) {
+      const snap = await transaction.get(doc(db, "pvdata", "historyPart" + i));
+      if (snap.exists()) all.push(...parseHistoryValue(snap.data().value));
+    }
+    return { remote: all, oldChunkCount: chunkCount };
+  }
+  const snap = await transaction.get(doc(db, "pvdata", "history"));
+  let remote = [];
+  if (snap.exists()) remote = parseHistoryValue(snap.data().value);
+  return { remote, oldChunkCount: 0 };
+}
+function writeHistoryInTx(transaction, history, oldChunkCount) {
+  const chunks = splitHistoryChunks(history);
+  chunks.forEach((chunk, i) => {
+    transaction.set(doc(db, "pvdata", "historyPart" + i), { value: JSON.stringify(chunk) });
+  });
+  for (let i = chunks.length; i < (oldChunkCount || 0); i++) {
+    transaction.delete(doc(db, "pvdata", "historyPart" + i));
+  }
+  transaction.set(doc(db, "pvdata", "historyMeta"), {
+    chunkCount: chunks.length,
+    format: 2,
+    updatedAt: new Date().toISOString()
+  });
+  const full = JSON.stringify(history || []);
+  if (utf8ByteLength(full) <= HISTORY_LEGACY_MAX_BYTES) {
+    transaction.set(doc(db, "pvdata", "history"), { value: full });
+  }
+}
+async function writeHistoryChunks(history) {
+  const list = Array.isArray(history) ? history : [];
+  const metaSnap = await getDoc(doc(db, "pvdata", "historyMeta"));
+  const oldChunkCount = metaSnap.exists() ? Number(metaSnap.data().chunkCount) || 0 : 0;
+  const chunks = splitHistoryChunks(list);
+  for (let i = 0; i < chunks.length; i++) {
+    await setDoc(doc(db, "pvdata", "historyPart" + i), { value: JSON.stringify(chunks[i]) });
+  }
+  for (let i = chunks.length; i < oldChunkCount; i++) {
+    try { await deleteDoc(doc(db, "pvdata", "historyPart" + i)); } catch (_) {}
+  }
+  await setDoc(doc(db, "pvdata", "historyMeta"), {
+    chunkCount: chunks.length,
+    format: 2,
+    updatedAt: new Date().toISOString()
+  });
+  const full = JSON.stringify(list);
+  if (utf8ByteLength(full) <= HISTORY_LEGACY_MAX_BYTES) {
+    await setDoc(doc(db, "pvdata", "history"), { value: full });
+  }
+}
+function applyHistoryFromCloud(val) {
+  if (!Array.isArray(val)) return;
+  try { localStorage.setItem("pv_history", JSON.stringify(val)); } catch {}
+  const st = window._state;
+  if (st && !window._issuingInvoice) st.history = val;
+  if (st && typeof render === "function") {
+    if (typeof shouldDeferSyncRender === "function" && shouldDeferSyncRender()) window._pendingSyncRender = true;
+    else { window._pendingSyncRender = false; render(); }
+  }
+}
+
 window._fsSave = async function(k, v) {
   const fsKey = FS_KEYS[k];
   if (!fsKey) return;
   try {
+    if (k === "pv_history") {
+      await writeHistoryChunks(v);
+      return;
+    }
     await setDoc(doc(db, "pvdata", fsKey), { value: JSON.stringify(v) });
   } catch(e) {
     console.warn("Firestore save error", e);
@@ -147,28 +269,22 @@ window._fsSave = async function(k, v) {
 // 履歴は複数PCで同時発行しても消えないよう、読み取り→IDマージ→書き込みをトランザクションで行う
 window._fsSaveHistoryMerged = async function(localHistory, opts) {
   opts = opts || {};
-  const deletedIds = new Set(opts.deletedIds || []);
-  const ref = doc(db, "pvdata", "history");
+  const deletedIds = new Set((opts.deletedIds || []).map(historyIdKey).filter(Boolean));
   const merged = await runTransaction(db, async (transaction) => {
-    const snap = await transaction.get(ref);
-    let remote = [];
-    if (snap.exists()) {
-      try {
-        const raw = snap.data().value;
-        remote = typeof raw === "string" ? JSON.parse(raw) : (raw || []);
-      } catch { remote = []; }
-    }
-    if (!Array.isArray(remote)) remote = [];
+    const loaded = await readHistoryInTx(transaction);
+    const remote = Array.isArray(loaded.remote) ? loaded.remote : [];
     const map = new Map();
     remote.forEach(h => {
-      if (h && h.id != null && !deletedIds.has(h.id)) map.set(h.id, h);
+      const key = historyIdKey(h && h.id);
+      if (key && !deletedIds.has(key)) map.set(key, h);
     });
     (localHistory || []).forEach(h => {
-      if (!h || h.id == null || deletedIds.has(h.id)) return;
-      map.set(h.id, h);
+      const key = historyIdKey(h && h.id);
+      if (!key || deletedIds.has(key)) return;
+      map.set(key, h);
     });
     const result = [...map.values()].sort((a, b) => new Date(b.issueDate || 0) - new Date(a.issueDate || 0));
-    transaction.set(ref, { value: JSON.stringify(result) });
+    writeHistoryInTx(transaction, result, loaded.oldChunkCount);
     return result;
   });
   try { localStorage.setItem("pv_history", JSON.stringify(merged)); } catch {}
@@ -179,6 +295,7 @@ window._fsLoad = async function(k) {
   const fsKey = FS_KEYS[k];
   if (!fsKey) return null;
   try {
+    if (k === "pv_history") return await readHistoryFromCloud();
     const snap = await getDoc(doc(db, "pvdata", fsKey));
     if (snap.exists()) { const raw=snap.data().value; try{return JSON.parse(raw);}catch{return raw;} }
   } catch(e) { console.warn("Firestore load error", e); }
@@ -190,7 +307,20 @@ const watchKeys = ["customers","products","prices","history","invoiceCounters","
 window._startRealtimeSync = function() {
 if(window._realtimeSyncStarted)return;
 window._realtimeSyncStarted=true;
+let historyReloadTimer = null;
+const scheduleHistoryReload = () => {
+  clearTimeout(historyReloadTimer);
+  historyReloadTimer = setTimeout(() => {
+    if (window._issuingInvoice) return;
+    readHistoryFromCloud().then(val => {
+      if (val !== null) applyHistoryFromCloud(val);
+    }).catch(e => console.warn("Firestore history sync error", e));
+  }, 250);
+};
+onSnapshot(doc(db, "pvdata", "historyMeta"), () => scheduleHistoryReload());
+onSnapshot(doc(db, "pvdata", "history"), () => scheduleHistoryReload());
 watchKeys.forEach(fsKey => {
+  if (fsKey === "history") return;
   const localKey = Object.keys(FS_KEYS).find(k => FS_KEYS[k] === fsKey);
   onSnapshot(doc(db, "pvdata", fsKey), (snap) => {
     if (!snap.exists()) return;
@@ -202,10 +332,6 @@ watchKeys.forEach(fsKey => {
         if (localKey === "pv_customers") st.customers = val;
         else if (localKey === "pv_products") st.products = val;
         else if (localKey === "pv_prices") st.prices = val;
-        else if (localKey === "pv_history") {
-          // 発行処理中は自分の書き込みによるonSnapshotで上書きしない
-          if (!window._issuingInvoice) st.history = val;
-        }
         else if (localKey === "pv_invoice_counters") st.invoiceCounters = val;
         else if (localKey === "pv_closing_days") st.closingDays = val;
         else if (localKey === "pv_min") st.minG = val;
@@ -452,6 +578,7 @@ const TABS=["伝票発行","発行履歴","📊 売上統計","📂 データ","
 const DAY_NAMES=["日","月","火","水","木","金","土"];
 /** 更新情報: 機能更新と機能的なバグ修正のみ（文言調整・Tipsは載せない）。新しいものを先頭へ。 */
 const APP_UPDATES=[
+  {date:"2026-12-24",kind:"修正",title:"伝票発行時に履歴保存が失敗して印刷できない不具合",items:["発行履歴を分割して保存し、データが増えても発行・印刷できるようにした","保存失敗時は、容量・再ログイン・通信のどれかを表示するようにした","保存できたあとの印刷失敗を、保存失敗と誤表示しないようにした"]},
   {date:"2026-12-22",kind:"修正",title:"納品先グループの伝票が発行履歴に残らない不具合",items:["同じ親客先・同じ納品日でも、納品先が違えば別の伝票として履歴に残す","納品先が同じときだけ、同一納品日の確認を出す","発行履歴に納品先を表示し、納品先名でも検索できるようにした"]},
   {date:"2026-12-10",kind:"改善",title:"客先の単価設定方法を連続登録で維持",items:["固定／都度／数量別／寸法を一度選ぶと、変更するまで次の品目追加にもそのまま使う","追加後は商品コードにフォーカスが戻り、続けて登録しやすい"]},
   {date:"2026-12-10",kind:"改善",title:"商品管理の追加欄を上部に固定",items:["商品コード・品名・読みの入力を画面上側に常時表示","追加後もフォームが残り、続けて登録しやすい（Enterでも追加可）"]},
@@ -641,12 +768,60 @@ function save(k,v){
     window._fsSave(k,v).catch(e=>console.error("Firestore save error",k,e));
   }
 }
+function historySaveErrorMessage(e){
+  const code=String(e&&e.code||"");
+  const msg=String(e&&e.message||e||"");
+  const all=code+" "+msg;
+  if(/longer than|maximum size|exceeds the maximum|1048487|invalid-argument/i.test(all)){
+    return "履歴データが大きすぎて保存できませんでした。ページを再読み込みして、もう一度発行してください。";
+  }
+  if(/permission-denied|unauthenticated|permission/i.test(all)){
+    return "保存できませんでした。一度ログアウトして、再ログインしてください。";
+  }
+  if(/unavailable|offline|network|Failed to get document|client is offline|deadline/i.test(all)){
+    return "保存できませんでした。ネットワークに接続してください。";
+  }
+  return "履歴の保存に失敗しました。もう一度お試しください。";
+}
+function isTransientHistorySaveError(e){
+  const all=String(e&&e.code||"")+" "+String(e&&e.message||e||"");
+  return /unavailable|offline|network|deadline|aborted|failed-precondition/i.test(all);
+}
+function pruneHistoryOlderThanSixMonths(){
+  const sixMonthsAgo=new Date();sixMonthsAgo.setMonth(sixMonthsAgo.getMonth()-6);
+  const gone=(state.history||[]).filter(h=>new Date(h.issueDate)<sixMonthsAgo).map(h=>h.id);
+  if(gone.length){
+    const goneSet=new Set(gone.map(id=>String(id)));
+    state.history=(state.history||[]).filter(h=>!goneSet.has(String(h.id)));
+  }
+  return gone;
+}
+async function pruneOldHistoryIfNeeded(){
+  const gone=pruneHistoryOlderThanSixMonths();
+  if(!gone.length)return;
+  window._issuingInvoice=true;
+  try{
+    await saveHistoryMerged(state.history,{deletedIds:gone});
+  }finally{
+    setTimeout(()=>{window._issuingInvoice=false;},2000);
+  }
+}
 /** 発行履歴をクラウドとマージして保存（他PCの同時発行を消さない） */
 async function saveHistoryMerged(localHistory, opts){
   if(window._fsSaveHistoryMerged){
-    const merged=await window._fsSaveHistoryMerged(localHistory,opts||{});
-    state.history=merged;
-    return merged;
+    let lastErr=null;
+    for(let attempt=0;attempt<3;attempt++){
+      try{
+        const merged=await window._fsSaveHistoryMerged(localHistory,opts||{});
+        state.history=merged;
+        return merged;
+      }catch(e){
+        lastErr=e;
+        if(!isTransientHistorySaveError(e)||attempt===2)throw e;
+        await new Promise(r=>setTimeout(r,400*(attempt+1)));
+      }
+    }
+    throw lastErr;
   }
   state.history=localHistory||[];
   try{localStorage.setItem("pv_history",JSON.stringify(state.history));}catch{}
@@ -1773,7 +1948,7 @@ function deletePendingIssue(id){
   render();
 }
 
-function showToast(msg,type="success"){const t=document.getElementById("toast");t.textContent=msg;t.style.background=type==="success"?"#2d6a4f":"#c62828";t.classList.remove("hidden");setTimeout(()=>t.classList.add("hidden"),2500);}
+function showToast(msg,type="success"){const t=document.getElementById("toast");t.textContent=msg;t.style.background=type==="success"?"#2d6a4f":"#c62828";t.classList.remove("hidden");clearTimeout(window._toastTimer);window._toastTimer=setTimeout(()=>t.classList.add("hidden"),type==="error"?7000:2500);}
 
 // --- Render ---
 function render(){
@@ -2351,6 +2526,7 @@ async function issueInvoice(){
     while(state.history.some(h=>h.id===id))id++;
     inv={id,invoiceNo:nextInvoiceNo(invNoKey),customer:state.issue.customer,deliveryDate:state.issue.deliveryDate?fromInput(state.issue.deliveryDate):new Date(),issueDate:new Date(),items,subtotal:sub,minGuarantee:mg,total,memo:state.issue.memo||"",memoFontSize:resolveMemoFontSize(state.issue.memoFontSize),deliverySite:state.issue.deliverySite||"",issuedBy:window._userShortId||"",issuedByName:window._userDisplayName||""};
   }
+  const historyBackup=(state.history||[]).slice();
   window._issuingBusy=true;
   window._issuingInvoice=true;
   if(isCorrection){
@@ -2359,8 +2535,11 @@ async function issueInvoice(){
     state.history.unshift(inv);
   }
   showToast(isCorrection?"訂正再発行を保存中...":"保存中...");
+  let saved=false;
   try{
-    await saveHistoryMerged(state.history);
+    const gone=pruneHistoryOlderThanSixMonths();
+    await saveHistoryMerged(state.history,gone.length?{deletedIds:gone}:{});
+    saved=true;
     if(!isCorrection){
       const invPrefix=inv.invoiceNo.split("-")[0];
       const invNum=parseInt((inv.invoiceNo.split("-P")[1])||0);
@@ -2368,12 +2547,6 @@ async function issueInvoice(){
         state.invoiceCounters[invPrefix]=invNum;
         save("pv_invoice_counters",state.invoiceCounters);
       }
-    }
-    const sixMonthsAgo=new Date();sixMonthsAgo.setMonth(sixMonthsAgo.getMonth()-6);
-    const gone=state.history.filter(h=>new Date(h.issueDate)<sixMonthsAgo).map(h=>h.id);
-    if(gone.length){
-      state.history=state.history.filter(h=>new Date(h.issueDate)>=sixMonthsAgo);
-      await saveHistoryMerged(state.history,{deletedIds:gone});
     }
     try{
       const {addDoc,collection}=await import("https://www.gstatic.com/firebasejs/12.13.0/firebase-firestore.js");
@@ -2405,22 +2578,25 @@ async function issueInvoice(){
     });
     state.issue.customItems=[{name:"",qty:"",price:""}];
     state.issue.customPanelOpen=false;
-    state.printInvoice=inv;render();renderPrintModal(true);
-    if(isCorrection)showToast("訂正再発行しました");
   }catch(e){
     console.error("履歴保存エラー",e);
-    if(isCorrection&&rollbackSnapshot){
-      state.history=state.history.map(h=>h.id===rollbackSnapshot.id?rollbackSnapshot:h);
-    }else{
-      state.history=state.history.filter(h=>h.id!==inv.id);
-    }
+    state.history=historyBackup;
     try{localStorage.setItem("pv_history",JSON.stringify(state.history));}catch{}
-    showToast("⚠️ 履歴の保存に失敗しました。ネットワークを確認してください。","error");
+    showToast(historySaveErrorMessage(e),"error");
     render();
-  }finally{
-    window._issuingBusy=false;
-    setTimeout(()=>{window._issuingInvoice=false;},2000);
   }
+  if(saved){
+    try{
+      state.printInvoice=inv;render();renderPrintModal(true);
+      if(isCorrection)showToast("訂正再発行しました");
+    }catch(e){
+      console.error("印刷画面エラー",e);
+      showToast("伝票は保存しましたが、印刷画面を開けませんでした。発行履歴から再印刷してください。","error");
+      render();
+    }
+  }
+  window._issuingBusy=false;
+  setTimeout(()=>{window._issuingInvoice=false;},2000);
 }
 
 // --- Billing Tab ---
@@ -5185,6 +5361,7 @@ async function bootApp(){
     if(window._startFirestoreSync)await window._startFirestoreSync();
     await restoreUserProfileFromSession();
     if(typeof window._appStart==="function")await window._appStart();
+    try{await pruneOldHistoryIfNeeded();}catch(e){console.warn("履歴の自動整理に失敗",e);}
     window._appStarted=true;
     hideLoginScreen();
     // ログイン画面を閉じたあと、左サイドバーの未発行表示を確実に更新
