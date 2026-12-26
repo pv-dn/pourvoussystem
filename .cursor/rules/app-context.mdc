@@ -31,8 +31,9 @@ alwaysApply: true
 
 ## 制約
 
-- **印刷レイアウトは変更しない**（ユーザー合意）
+- **印刷レイアウトは変更しない**（ユーザー合意）。印刷の文言は変えてよい
 - `Downloads\index_1.html` など Downloads 配下のコピーは正本ではない
+- 機能の短い呼び方は `PROJECT.md` と `.cursor/rules/feature-names.mdc` を見る
 
 ## 納品書印刷（半分切り後・上下左右 10mm）
 
