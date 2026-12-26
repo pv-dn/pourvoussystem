@@ -594,6 +594,7 @@ const FEATURE_CATALOG=[
 const DAY_NAMES=["日","月","火","水","木","金","土"];
 /** 更新情報: 機能更新と機能的なバグ修正のみ（文言調整・Tipsは載せない）。新しいものを先頭へ。 */
 const APP_UPDATES=[
+  {date:"2026-12-26",kind:"改善",title:"納品先の行の表示",items:["納品先グループなどで発行すると、品目1行目を「納品先：○○」と太字で表示する","納品先の行の数量・単価・金額は空欄にする"]},
   {date:"2026-12-26",kind:"機能",title:"機能一覧に数量別単価",items:["数量によって単価が変わる品目を、機能一覧に短い呼び方と説明で載せた"]},
   {date:"2026-12-26",kind:"機能",title:"機能一覧タブ",items:["機能の短い呼び方と簡単な説明を一覧で見られる","新しい伝票アプリを作るときや、「この機能も入れて」と言うときの目印になる"]},
   {date:"2026-12-26",kind:"機能",title:"自由入力マスタ確認",items:["伝票発行の自由入力で、マスタにない品名を入れると「マスタに登録しますか？」と確認する","「はい」を選ぶと商品マスタに登録する","登録済みの客先では、入力した単価もその客先の品目に残す"]},
@@ -712,8 +713,15 @@ function defaultIssueDeliverySite(name,current){
   if(current&&sites.includes(current))return current;
   return sites[0];
 }
-function makeDeliverySiteItem(site){return{code:"",name:site,qty:"",price:0,isDeliverySite:true};}
+function makeDeliverySiteItem(site){return{code:"",name:site,qty:"",price:"",isDeliverySite:true};}
 function makeRodoSiteItem(site){return makeDeliverySiteItem(site);}
+function deliverySiteSlipLabel(site){
+  const s=String(site||"").trim().replace(/^納品先[:：]\s*/,"");
+  return s?("納品先："+s):"";
+}
+function deliverySiteSlipLabelHtml(site){
+  return deliverySiteSlipLabel(site).replace(/&/g,"&amp;").replace(/</g,"&lt;");
+}
 
 // --- State ---
 let state={
@@ -2187,7 +2195,8 @@ function renderIssueTab(){
   if(iss.items.length>0||needsDeliverySite){
     itemsHtml=`<table style="margin-bottom:8px"><thead><tr><th>商品コード</th><th>品名</th><th>単価</th><th style="width:100px">数量</th><th style="text-align:right">金額</th><th style="width:40px"></th></tr></thead><tbody>`;
     if(needsDeliverySite){
-      itemsHtml+=`<tr style="background:#f5f3ff"><td>—</td><td style="font-weight:600">${iss.deliverySite||"（納品先を選択）"}</td><td>—</td><td>—</td><td style="text-align:right">—</td><td></td></tr>`;
+      const siteText=iss.deliverySite?deliverySiteSlipLabelHtml(iss.deliverySite):"（納品先を選択）";
+      itemsHtml+=`<tr style="background:#f5f3ff"><td></td><td style="font-weight:700">${siteText}</td><td></td><td></td><td></td><td></td></tr>`;
     }
     iss.items.forEach((item,i)=>{
       const unitPrice=itemUnitPrice(item);
@@ -2989,15 +2998,26 @@ function setHistoryEditPriceTaxMode(mode){
 function renderHistoryEdit(){
   const eh=state.editingHistory;
   const taxIncl=isTaxInclusiveMode(eh.priceTaxMode);
-  const itemRows=eh.items.map((item,i)=>`
+  const itemRows=eh.items.map((item,i)=>{
+    if(item.isDeliverySite){
+      return `<tr style="background:#f5f3ff">
+      <td style="padding:6px 8px;font-weight:700">${deliverySiteSlipLabelHtml(item.name)}</td>
+      <td style="padding:6px 8px"></td>
+      <td style="padding:6px 8px"></td>
+      <td style="padding:6px 8px"></td>
+      <td style="padding:6px 8px"></td>
+    </tr>`;
+    }
+    return `
     <tr>
       <td style="padding:6px 8px"><input value="${item.name}" onchange="state.editingHistory.items[${i}].name=this.value;recalcHistoryTotal()" style="width:100%;padding:4px 8px;border:1px solid #ddd;border-radius:6px;font-size:13px"></td>
       <td style="padding:6px 8px"><input type="text" inputmode="decimal" value="${formatQtyDisplay(item.qty)}" oninput="liveQtyTriangle(this)" onchange="state.editingHistory.items[${i}].qty=normalizeQtyValue(this.value);recalcHistoryTotal()" style="width:70px;padding:4px 8px;border:1px solid #ddd;border-radius:6px;font-size:13px;text-align:center" title="マイナスは△表示"></td>
       <td style="padding:6px 8px"><input type="number" value="${item.price}" onchange="state.editingHistory.items[${i}].price=parseInt(this.value)||0;recalcHistoryTotal()" style="width:80px;padding:4px 8px;border:1px solid #ddd;border-radius:6px;font-size:13px;text-align:right">${taxIncl?`<div style="font-size:10px;color:#1565c0;margin-top:2px">税込 ¥${displayUnitPrice(item.price,true).toLocaleString()}</div>`:""}</td>
       <td style="padding:6px 8px;text-align:right;font-size:13px">${formatSignedYen(displayQtyAmount(item.qty,item.price,taxIncl))}</td>
       <td style="padding:6px 8px"><button class="btn-danger" onclick="removeHistoryItem(${i})">削除</button></td>
-    </tr>`).join("");
-  const sub=eh.items.reduce((s,i)=>s+qtyAmount(i.qty,i.price),0);
+    </tr>`;
+  }).join("");
+  const sub=eh.items.filter(i=>!i.isDeliverySite).reduce((s,i)=>s+qtyAmount(i.qty,i.price),0);
   const mg=eh.minGuarantee||0;
   const totalEx=applyMinGuarantee(sub,mg);
   const total=taxIncl?((mg>0&&sub>0&&sub<mg)?taxInclusiveYen(mg):eh.items.filter(i=>!i.isDeliverySite).reduce((s,i)=>s+displayQtyAmount(i.qty,i.price,true),0)):totalEx;
@@ -3041,7 +3061,7 @@ function renderHistoryEdit(){
 
 function recalcHistoryTotal(){
   const eh=state.editingHistory;
-  const sub=eh.items.reduce((s,i)=>s+qtyAmount(i.qty,i.price),0);
+  const sub=eh.items.filter(i=>!i.isDeliverySite).reduce((s,i)=>s+qtyAmount(i.qty,i.price),0);
   eh.subtotal=sub;
   eh.total=applyMinGuarantee(sub,eh.minGuarantee||0);
   render();
@@ -3050,7 +3070,7 @@ function removeHistoryItem(i){state.editingHistory.items.splice(i,1);recalcHisto
 function addHistoryItem(){state.editingHistory.items.push({name:"",qty:"",price:0});render();}
 async function saveHistoryEdit(){
   const eh=state.editingHistory;
-  const sub=eh.items.reduce((s,i)=>s+qtyAmount(i.qty,i.price),0);
+  const sub=eh.items.filter(i=>!i.isDeliverySite).reduce((s,i)=>s+qtyAmount(i.qty,i.price),0);
   const total=applyMinGuarantee(sub,eh.minGuarantee||0);
   state.history=state.history.map(h=>{
     if(h.id!==eh.id)return h;
@@ -5070,11 +5090,11 @@ function renderGuideTab(){
   ${guideAcc("rodo","🏢 納品先グループ・神奈川労働局",`
     <div class="guide-sub">納品先グループ（単価共通・請求は納品先別）</div>
     ${step(1,"客先追加で「納品先グループ」を選び、親会社名と納品先を登録します。")}
-    ${step(2,"単価・サイクル・締めは親で共通。伝票発行で親を選ぶと納品先プルダウンが出ます（納品書の品目1行目に表示）。")}
+    ${step(2,"単価・サイクル・締めは親で共通。伝票発行で親を選ぶと納品先プルダウンが出ます。納品書の品目1行目は「納品先：○○」と太字で表示し、数量・単価・金額は空欄です。")}
     ${step(3,"請求明細書は納品先ごとに分かれ、宛名は「親会社名（納品先）」になります。")}
     <div class="guide-sub">神奈川労働局</div>
     ${step(1,"客先で「神奈川労働局」を選ぶと、納品先（平塚・相模原・藤沢・厚木）を選べます。")}
-    ${step(2,"選んだ納品先は、印刷時に品目の1行目に表示されます。請求明細書は親会社1枚のままです（納品先グループとは別扱い）。")}
+    ${step(2,"選んだ納品先は、印刷時に品目の1行目へ「納品先：○○」と太字で表示されます。数量・単価・金額は空欄です。請求明細書は親会社1枚のままです（納品先グループとは別扱い）。")}
   `)}
 
   ${guideAcc("history","📜 発行履歴・没伝票・発行ログ",`
@@ -5203,8 +5223,11 @@ function renderPrintModal(directPrint){
     const subtotal=items.filter(i=>!i.isDeliverySite).reduce((s,i)=>s+displayQtyAmount(i.qty,i.price,taxIncl),0);
     const rows=padded.map(item=>{
       if(!item)return `<tr style="height:9mm"><td style="border:${bdr};padding:0px 5px;font-size:12.5px">\u00a0</td><td style="border:${bdr};padding:0px 4px;text-align:center;font-size:12.5px;width:44px"></td><td style="border:${bdr};padding:0px 4px;text-align:right;font-size:12.5px;width:58px"></td><td style="border:${bdr};padding:0px 4px;text-align:right;font-size:12.5px;width:68px"></td></tr>`;
-      const unit=item.isDeliverySite?(parseFloat(item.price)||0):displayUnitPrice(item.price,taxIncl);
-      const amt=item.isDeliverySite?qtyAmount(item.qty,item.price):displayQtyAmount(item.qty,item.price,taxIncl);
+      if(item.isDeliverySite){
+        return `<tr style="height:9mm"><td style="border:${bdr};padding:0px 5px;font-size:12.5px;font-weight:700">${deliverySiteSlipLabelHtml(item.name)}</td><td style="border:${bdr};padding:0px 4px;text-align:center;font-size:12.5px;width:44px"></td><td style="border:${bdr};padding:0px 4px;text-align:right;font-size:12.5px;width:58px"></td><td style="border:${bdr};padding:0px 4px;text-align:right;font-size:12.5px;width:68px"></td></tr>`;
+      }
+      const unit=displayUnitPrice(item.price,taxIncl);
+      const amt=displayQtyAmount(item.qty,item.price,taxIncl);
       return `<tr style="height:9mm"><td style="border:${bdr};padding:0px 5px;font-size:12.5px">${item.name}</td><td style="border:${bdr};padding:0px 4px;text-align:center;font-size:12.5px;width:44px">${formatQtyDisplay(item.qty)}</td><td style="border:${bdr};padding:0px 4px;text-align:right;font-size:12.5px;width:58px">${unit.toLocaleString()}</td><td style="border:${bdr};padding:0px 4px;text-align:right;font-size:12.5px;width:68px">${formatSignedNum(amt)}</td></tr>`;
     }).join("");
     const mg=inv.minGuarantee||0;
@@ -5302,8 +5325,8 @@ function downloadCSV(inv){
     return [
       fmtDate(inv.deliveryDate),
       inv.customer,
-      item.name,
-      formatQtyDisplay(item.qty),
+      item.isDeliverySite?deliverySiteSlipLabel(item.name):item.name,
+      item.isDeliverySite?"":formatQtyDisplay(item.qty),
       item.isDeliverySite?"":displayUnitPrice(item.price,taxIncl),
       item.isDeliverySite?"":formatSignedNum(displayQtyAmount(item.qty,item.price,taxIncl)),
       i===0?formatSignedNum(invoicePrintTotal(inv)):"",
@@ -5333,7 +5356,7 @@ function doPrint(){
   // 半分切り後の各控え: 上下左右すべて 10mm。
   // 用紙は JIS-B5。中身は用紙の100%を左右半分にし、各半分に同じ padding:10mm。
   const M=10;
-  const VER="20261226a";
+  const VER="20261226b";
   const css=''
     +'*{box-sizing:border-box;margin:0;padding:0}'
     +'@page{size:JIS-B5 landscape;margin:0}'
